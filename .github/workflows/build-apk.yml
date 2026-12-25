@@ -1,0 +1,144 @@
+name: Build Android APK
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Setup Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Install web dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Install Capacitor Android toolchain
+        run: |
+          npm install --no-save --no-audit --no-fund --legacy-peer-deps \
+            @capacitor/core@^7 \
+            @capacitor/cli@^7 \
+            @capacitor/android@^7 \
+            @capacitor/splash-screen@^7 \
+            @capacitor/status-bar@^7
+
+      - name: Build web assets for Android
+        env:
+          VITE_BASE_PATH: /
+        run: npm run build
+
+      - name: Prepare Capacitor JSON config and initialize Android project
+        run: |
+          if [ -f "capacitor.config.ts" ] && [ ! -f "capacitor.config.json" ]; then
+            npx tsx -e "import fs from 'node:fs'; import config from './capacitor.config.ts'; fs.writeFileSync('capacitor.config.json', JSON.stringify(config, null, 2));"
+            rm -f capacitor.config.ts
+          fi
+          if [ ! -d "android" ]; then
+            npx cap add android
+          fi
+
+      - name: Generate Android icons and splash screens
+        run: |
+          if [ -f "public/pwa-512x512.png" ]; then
+            mkdir -p assets
+            cp public/pwa-512x512.png assets/icon-only.png
+            if [ -f "public/pwa-maskable-512x512.png" ]; then
+              cp public/pwa-maskable-512x512.png assets/icon-foreground.png
+            else
+              cp public/pwa-512x512.png assets/icon-foreground.png
+            fi
+            cp public/pwa-512x512.png assets/splash.png
+            npx --yes @capacitor/assets generate --android \
+              --iconBackgroundColor '#08131c' \
+              --splashBackgroundColor '#08131c' || true
+          fi
+
+      - name: Sync Capacitor Android project
+        run: npx cap sync android
+
+      - name: Build Android APK
+        id: apk
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          mkdir -p output
+          chmod +x android/gradlew
+
+          if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ] && \
+             [ -n "${ANDROID_KEYSTORE_PASSWORD:-}" ] && \
+             [ -n "${ANDROID_KEY_ALIAS:-}" ] && \
+             [ -n "${ANDROID_KEY_PASSWORD:-}" ]; then
+            echo "Release signing secrets detected — building signed Release APK."
+            (cd android && ./gradlew assembleRelease)
+
+            SDK_DIR="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+            BUILD_TOOLS_DIR="$(ls -d "$SDK_DIR"/build-tools/* | sort -V | tail -n 1)"
+
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > release-keystore.jks
+            "$BUILD_TOOLS_DIR/zipalign" -v -p 4 \
+              android/app/build/outputs/apk/release/app-release-unsigned.apk \
+              littoral-aligned.apk
+            "$BUILD_TOOLS_DIR/apksigner" sign \
+              --ks release-keystore.jks \
+              --ks-pass env:ANDROID_KEYSTORE_PASSWORD \
+              --ks-key-alias "$ANDROID_KEY_ALIAS" \
+              --key-pass env:ANDROID_KEY_PASSWORD \
+              --out output/Littoral-release.apk \
+              littoral-aligned.apk
+            "$BUILD_TOOLS_DIR/apksigner" verify output/Littoral-release.apk
+            rm -f release-keystore.jks littoral-aligned.apk
+
+            echo "path=output/Littoral-release.apk" >> "$GITHUB_OUTPUT"
+            echo "variant=release" >> "$GITHUB_OUTPUT"
+          else
+            echo "No release signing secrets set — building installable Debug APK."
+            (cd android && ./gradlew assembleDebug)
+            cp android/app/build/outputs/apk/debug/app-debug.apk output/Littoral-debug.apk
+
+            echo "path=output/Littoral-debug.apk" >> "$GITHUB_OUTPUT"
+            echo "variant=debug" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Littoral-android-${{ steps.apk.outputs.variant }}-apk
+          path: ${{ steps.apk.outputs.path }}
+          retention-days: 30
+
+      - name: Attach APK to GitHub Release (on v* tags)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ${{ steps.apk.outputs.path }}
+          generate_release_notes: true

@@ -6,7 +6,12 @@ import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 
 export default defineConfig(() => {
+  const rawBase = (process.env.VITE_BASE_PATH || '/').trim();
+  const trimmedBase = rawBase.replace(/^\/+|\/+$/g, '');
+  const base = trimmedBase ? `/${trimmedBase}/` : '/';
+
   return {
+    base,
     plugins: [
       react(),
       tailwindcss(),
@@ -21,7 +26,7 @@ export default defineConfig(() => {
           '.well-known/assetlinks.json',
         ],
         manifest: {
-          id: '/',
+          id: base,
           name: 'Littoral — Coastal Soundscape Studio',
           short_name: 'Littoral',
           description:
@@ -30,24 +35,24 @@ export default defineConfig(() => {
           background_color: '#08131c',
           display: 'standalone',
           orientation: 'portrait-primary',
-          start_url: '/',
-          scope: '/',
+          start_url: base,
+          scope: base,
           categories: ['music', 'health', 'lifestyle', 'wellness'],
           icons: [
             {
-              src: '/pwa-192x192.png',
+              src: 'pwa-192x192.png',
               sizes: '192x192',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: '/pwa-512x512.png',
+              src: 'pwa-512x512.png',
               sizes: '512x512',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: '/pwa-maskable-512x512.png',
+              src: 'pwa-maskable-512x512.png',
               sizes: '512x512',
               type: 'image/png',
               purpose: 'maskable',
