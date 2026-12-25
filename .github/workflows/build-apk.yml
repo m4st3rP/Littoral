@@ -74,10 +74,25 @@ jobs:
             else
               cp public/pwa-512x512.png assets/icon-foreground.png
             fi
+            python3 - <<'EOF'
+          import struct, zlib
+          w, h = 512, 512
+          raw = b"".join(b"\x00" + b"\x08\x13\x1c" * w for _ in range(h))
+          def chunk(t, d):
+              return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xffffffff)
+          png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b"")
+          with open("assets/icon-background.png", "wb") as f:
+              f.write(png)
+          EOF
             cp public/pwa-512x512.png assets/splash.png
             npx --yes @capacitor/assets generate --android \
               --iconBackgroundColor '#08131c' \
-              --splashBackgroundColor '#08131c' || true
+              --splashBackgroundColor '#08131c'
+            if [ ! -f "android/app/src/main/res/mipmap-mdpi/ic_launcher_background.png" ]; then
+              for d in android/app/src/main/res/mipmap-*dpi; do
+                cp assets/icon-background.png "$d/ic_launcher_background.png"
+              done
+            fi
           fi
 
       - name: Sync Capacitor Android project
