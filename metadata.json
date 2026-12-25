@@ -1,0 +1,6 @@
+{
+  "name": "Littoral — Coastal Soundscape Studio",
+  "description": "An offline-first procedural coastal sound generator PWA with seven non-repeating layers, calm-to-stormy regulators, OLED night mode, and 120fps horizon visuals.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

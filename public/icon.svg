@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <linearGradient id="sky" x1="256" y1="0" x2="256" y2="512" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0a1c28" />
+      <stop offset="55%" stop-color="#153547" />
+      <stop offset="100%" stop-color="#07121a" />
+    </linearGradient>
+    <radialGradient id="glow" cx="256" cy="215" r="145" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#7dd3c8" stop-opacity="0.45" />
+      <stop offset="65%" stop-color="#7dd3c8" stop-opacity="0.08" />
+      <stop offset="100%" stop-color="#7dd3c8" stop-opacity="0" />
+    </radialGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#sky)" />
+  <circle cx="256" cy="215" r="145" fill="url(#glow)" />
+  <circle cx="256" cy="196" r="44" fill="#d7f3ef" opacity="0.92" />
+  <path
+    d="M64 292 C126 254, 186 254, 248 286 C310 318, 376 312, 448 274 L448 416 C448 434, 434 448, 416 448 L96 448 C78 448, 64 434, 64 416 Z"
+    fill="#102a39"
+  />
+  <path
+    d="M64 296 C126 258, 188 260, 250 292 C312 324, 378 316, 448 278"
+    stroke="#7dd3c8"
+    stroke-width="10"
+    stroke-linecap="round"
+  />
+  <path
+    d="M84 348 C144 322, 204 326, 266 350 C324 372, 382 364, 432 338"
+    stroke="#59a8a2"
+    stroke-width="7"
+    stroke-linecap="round"
+    opacity="0.72"
+  />
+  <path
+    d="M116 394 C172 378, 224 380, 278 396 C326 410, 368 406, 404 392"
+    stroke="#3c7980"
+    stroke-width="5"
+    stroke-linecap="round"
+    opacity="0.55"
+  />
+</svg>
