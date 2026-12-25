@@ -571,10 +571,10 @@ export class CoastalAudioEngine {
     const lowSrc = this.createLoopingSource(this.brownBufferB!, 1.07);
     const lowFilter = ctx.createBiquadFilter();
     lowFilter.type = 'bandpass';
-    lowFilter.frequency.value = 210;
-    lowFilter.Q.value = 1.3;
+    lowFilter.frequency.value = 110;
+    lowFilter.Q.value = 0.75;
     const lowGain = ctx.createGain();
-    lowGain.gain.value = 0.5;
+    lowGain.gain.value = 0.06;
     lowSrc.connect(lowFilter);
     lowFilter.connect(lowGain);
     lowGain.connect(panner);
@@ -582,10 +582,10 @@ export class CoastalAudioEngine {
     const midSrc = this.createLoopingSource(this.pinkBufferA!, 0.94);
     const midFilter = ctx.createBiquadFilter();
     midFilter.type = 'bandpass';
-    midFilter.frequency.value = 480;
-    midFilter.Q.value = 2.1;
+    midFilter.frequency.value = 240;
+    midFilter.Q.value = 0.9;
     const midGain = ctx.createGain();
-    midGain.gain.value = 0.25;
+    midGain.gain.value = 0.02;
     midSrc.connect(midFilter);
     midFilter.connect(midGain);
     midGain.connect(panner);
@@ -593,10 +593,10 @@ export class CoastalAudioEngine {
     const whistleSrc = this.createLoopingSource(this.pinkBufferB!, 1.13);
     const whistleFilter = ctx.createBiquadFilter();
     whistleFilter.type = 'bandpass';
-    whistleFilter.frequency.value = 720;
+    whistleFilter.frequency.value = 540;
     whistleFilter.Q.value = 6.5;
     const whistleGain = ctx.createGain();
-    whistleGain.gain.value = 0.02;
+    whistleGain.gain.value = 0.0001;
     whistleSrc.connect(whistleFilter);
     whistleFilter.connect(whistleGain);
     whistleGain.connect(panner);
@@ -901,43 +901,49 @@ export class CoastalAudioEngine {
     // 2. Organic Wind (A: Open Breeze, B: Dune Reeds, C: Deep Draft)
     const windCfg = this.mix.wind;
     const windI = windCfg.intensity / 100;
+    const windCurve = Math.pow(windI, 1.35);
     const windVar: LayerVariant = windCfg.variant || 'a';
     const gustRaw =
       0.5 +
       0.24 * Math.sin(t * 0.213) +
       0.16 * Math.sin(t * 0.371 + 1.4) +
       0.1 * Math.sin(t * 0.617 + 2.9);
-    const gustShaped = Math.pow(Math.max(0, Math.min(1, gustRaw)), 1.3 - windI * 0.35);
-    this.telemetry.gustEnergy = gustShaped;
+    const gustShaped = Math.pow(Math.max(0, Math.min(1, gustRaw)), 1.55 - windI * 0.6);
+    this.telemetry.gustEnergy = gustShaped * (0.15 + windI * 0.85);
 
     if (this.windNodes && windCfg.enabled) {
-      let lowFreq = 140 + windI * 150 + gustShaped * (90 + windI * 190);
-      let midFreq = 320 + windI * 340 + gustShaped * (180 + windI * 390);
-      let whistleFreq = 520 + windI * 440 + gustShaped * (170 + windI * 280);
-      let lowG = 0.2 + gustShaped * (0.32 + windI * 0.45);
-      let midG = 0.08 + gustShaped * (0.18 + windI * 0.38);
-      let whistleG = Math.max(0, windI - 0.25) * Math.pow(gustShaped, 1.9) * 0.2;
+      let lowFreq = 95 + windI * 195 + gustShaped * (22 + windI * 250);
+      let midFreq = 220 + windI * 440 + gustShaped * (45 + windI * 525);
+      let whistleFreq = 500 + windI * 460 + gustShaped * (140 + windI * 310);
+      const lowQ = 0.7 + windI * 0.85;
+      const midQ = 0.85 + windI * 1.55;
+
+      let lowG = 0.045 + windCurve * 0.22 + gustShaped * (0.045 + Math.pow(windI, 1.15) * 0.72);
+      let midG = 0.012 + windCurve * 0.11 + gustShaped * (0.02 + Math.pow(windI, 1.2) * 0.54);
+      let whistleG = Math.max(0, windI - 0.32) * Math.pow(gustShaped, 1.9) * 0.22;
 
       if (windVar === 'b') {
-        // Dune Reeds: higher airy brush rustle
-        lowFreq *= 1.25;
-        midFreq = 720 + windI * 680 + gustShaped * (380 + windI * 520);
-        midG *= 1.38;
+        // Dune Reeds: gentle distant grass whisper at 0%, airy brush rustle in gusts
+        lowFreq *= 1.18;
+        midFreq = 460 + windI * 940 + gustShaped * (90 + windI * 810);
+        midG *= 1.25;
         lowG *= 0.62;
         whistleG *= 0.45;
       } else if (windVar === 'c') {
-        // Deep Draft: low barometric cliff air, no whistle
-        lowFreq = 95 + windI * 95 + gustShaped * (60 + windI * 110);
-        midFreq = 210 + windI * 170 + gustShaped * 110;
-        lowG *= 1.35;
-        midG *= 0.55;
+        // Deep Draft: ultra-soft barometric air at 0%, deep cliff draft in storms, no whistle
+        lowFreq = 72 + windI * 118 + gustShaped * (18 + windI * 150);
+        midFreq = 155 + windI * 225 + gustShaped * (28 + windI * 140);
+        lowG *= 1.25;
+        midG *= 0.5;
         whistleG = 0.0001;
       }
 
-      const windPan = 0.35 * Math.sin(t * 0.147 + 0.8);
+      const windPan = (0.12 + windI * 0.28) * Math.sin(t * 0.147 + 0.8);
       this.windNodes.lowFilter.frequency.setTargetAtTime(lowFreq, now, 0.22);
+      this.windNodes.lowFilter.Q.setTargetAtTime(lowQ, now, 0.25);
       this.windNodes.lowGain.gain.setTargetAtTime(lowG, now, 0.22);
       this.windNodes.midFilter.frequency.setTargetAtTime(midFreq, now, 0.2);
+      this.windNodes.midFilter.Q.setTargetAtTime(midQ, now, 0.25);
       this.windNodes.midGain.gain.setTargetAtTime(midG, now, 0.2);
       this.windNodes.whistleFilter.frequency.setTargetAtTime(whistleFreq, now, 0.18);
       this.windNodes.whistleGain.gain.setTargetAtTime(whistleG, now, 0.2);
