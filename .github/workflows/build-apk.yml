@@ -26,7 +26,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v6
         with:
-          node-version: '22'
+          node-version: '24'
 
       - name: Setup Java 21
         uses: actions/setup-java@v5
@@ -43,11 +43,11 @@ jobs:
       - name: Install Capacitor Android toolchain
         run: |
           npm install --no-save --no-audit --no-fund --legacy-peer-deps \
-            @capacitor/core@^7 \
-            @capacitor/cli@^7 \
-            @capacitor/android@^7 \
-            @capacitor/splash-screen@^7 \
-            @capacitor/status-bar@^7
+            @capacitor/core@^9 \
+            @capacitor/cli@^9 \
+            @capacitor/android@^9 \
+            @capacitor/splash-screen@^9 \
+            @capacitor/status-bar@^9
 
       - name: Build web assets for Android
         env:

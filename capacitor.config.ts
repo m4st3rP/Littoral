@@ -5,7 +5,6 @@ const config = {
   appId: 'app.littoral.coast',
   appName: 'Littoral',
   webDir: 'dist',
-  bundledWebRuntime: false,
   server: {
     androidScheme: 'https',
     cleartext: false,
