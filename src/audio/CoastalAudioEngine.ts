@@ -1,58 +1,77 @@
 import {AudioTelemetry, LayerMixMap, LayerVariant, SoundLayerId} from '../types/soundscape';
+import {
+  LIQUID_WORKLET_CODE,
+  createSparseGritNoiseBuffer,
+  createVelvetNoiseBuffer,
+} from './liquidWorkletCode';
 
 interface WaveEventState {
   startTime: number;
   duration: number;
   peakRatio: number;
   amplitude: number;
-  pan: number;
+  panStart: number;
+  panEnd: number;
   plunged: boolean;
 }
 
 /**
  * Real-time procedural coastal soundscape synthesizer built purely on Web Audio API.
- * Features three distinct acoustic engine variants (A / B / C) per layer, wind-free
- * hydraulic wave synthesis, physically modeled compressed-air marine foghorns and
- * cast-bronze minor-third buoy bells, and 100% offline non-repeating operation.
+ * Features off-thread AudioWorklet synthesis (Original Velvet Noise, Hansen sparse grit noise,
+ * van den Doel rising-pitch Minnaert bubble pools), 6-layer hydro-acoustic ocean waves,
+ * 4-layer surface-modeled rain, ISO 9613-1 air absorption, Dark Velvet Noise reverb,
+ * and 100% offline non-repeating operation.
  */
 export class CoastalAudioEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
   private fadeGain: GainNode | null = null;
+  private masterHpf: BiquadFilterNode | null = null;
   private compressor: DynamicsCompressorNode | null = null;
   private reverbNode: ConvolverNode | null = null;
   private reverbSendGain: GainNode | null = null;
   private brassCurve: Float32Array<ArrayBuffer> | null = null;
+  private liquidWorklet: AudioWorkletNode | null = null;
+  private workletBlobUrl: string | null = null;
 
-  // Prime-length decorrelated stereo noise buffers
+  // Prime-length decorrelated stereo noise buffers (plus fallback velvet/sparse buffers)
   private pinkBufferA: AudioBuffer | null = null;
   private pinkBufferB: AudioBuffer | null = null;
   private brownBufferA: AudioBuffer | null = null;
   private brownBufferB: AudioBuffer | null = null;
   private whiteBuffer: AudioBuffer | null = null;
+  private velvetFoamBuffer: AudioBuffer | null = null;
+  private sparseRainBuffer: AudioBuffer | null = null;
 
   // Continuous layer nodes
   private wavesNodes: {
     outGain: GainNode;
+    baseBedGain: GainNode;
     swellGain: GainNode;
     swellFilter: BiquadFilterNode;
     crestGain: GainNode;
     crestFilter: BiquadFilterNode;
     crestNotch: BiquadFilterNode;
+    foamGain: GainNode;
+    foamHp: BiquadFilterNode;
+    foamShelf: BiquadFilterNode;
     sprayGain: GainNode;
     sprayFilter: BiquadFilterNode;
+    bubbleGain: GainNode;
     panner: StereoPannerNode;
-    baseBedGain: GainNode;
   } | null = null;
 
   private rainNodes: {
     outGain: GainNode;
-    bedGainA: GainNode;
-    bedFilterA: BiquadFilterNode;
-    bedGainB: GainNode;
-    bedFilterB: BiquadFilterNode;
-    hissGain: GainNode;
-    hissFilter: BiquadFilterNode;
+    sheetGain: GainNode;
+    sheetHp: BiquadFilterNode;
+    sheetIsoLp: BiquadFilterNode;
+    boilingGain: GainNode;
+    boilingHp: BiquadFilterNode;
+    boilingLp: BiquadFilterNode;
+    bubbleGain: GainNode;
+    woodInput: GainNode;
+    woodOutGain: GainNode;
   } | null = null;
 
   private windNodes: {
@@ -128,6 +147,7 @@ export class CoastalAudioEngine {
 
     if (!this.isInitialized) {
       this.buildBuffers();
+      await this.initLiquidWorklet();
       this.buildGraph();
       this.isInitialized = true;
     }
@@ -241,11 +261,48 @@ export class CoastalAudioEngine {
       }
     }
     this.activeSources = [];
+    if (this.liquidWorklet) {
+      try {
+        this.liquidWorklet.disconnect();
+      } catch {
+        // Ignore disconnected worklet
+      }
+      this.liquidWorklet = null;
+    }
+    if (this.workletBlobUrl) {
+      URL.revokeObjectURL(this.workletBlobUrl);
+      this.workletBlobUrl = null;
+    }
     if (this.ctx) {
       this.ctx.close().catch(() => undefined);
       this.ctx = null;
     }
     this.isInitialized = false;
+  }
+
+  private async initLiquidWorklet(): Promise<void> {
+    if (!this.ctx || !this.ctx.audioWorklet) return;
+    try {
+      const blob = new Blob([LIQUID_WORKLET_CODE], {type: 'application/javascript'});
+      const url = URL.createObjectURL(blob);
+      this.workletBlobUrl = url;
+      await this.ctx.audioWorklet.addModule(url);
+      this.liquidWorklet = new AudioWorkletNode(this.ctx, 'littoral-liquid-processor', {
+        numberOfInputs: 0,
+        numberOfOutputs: 5,
+        outputChannelCount: [2, 2, 2, 2, 2],
+      });
+    } catch {
+      this.liquidWorklet = null;
+    }
+  }
+
+  private setWorkletParam(name: string, value: number, now: number, tau = 0.16): void {
+    if (!this.liquidWorklet) return;
+    const param = this.liquidWorklet.parameters.get(name);
+    if (param) {
+      param.setTargetAtTime(value, now, tau);
+    }
   }
 
   private buildBuffers(): void {
@@ -257,6 +314,8 @@ export class CoastalAudioEngine {
     this.brownBufferA = this.createBrownNoiseBuffer(sr, 17.7);
     this.brownBufferB = this.createBrownNoiseBuffer(sr, 23.9);
     this.whiteBuffer = this.createWhiteNoiseBuffer(sr, 11.3);
+    this.velvetFoamBuffer = createVelvetNoiseBuffer(this.ctx, 13.7, 480);
+    this.sparseRainBuffer = createSparseGritNoiseBuffer(this.ctx, 14.3, 340, 0.54);
 
     // Warm soft-clipping brass transfer curve for realistic air-driven diaphone reeds
     const curveLen = 1024;
@@ -337,23 +396,42 @@ export class CoastalAudioEngine {
     }
   }
 
+  /**
+   * Dark Velvet Noise (DVN) diffuse coastal reverb impulse:
+   * Gradually decreases pulse density and widens impulses over decay time to produce
+   * a smooth, non-metallic outdoor marine reflection tail with humid air absorption.
+   */
   private createCoastalReverbImpulse(): AudioBuffer {
     const sr = this.ctx!.sampleRate;
-    const duration = 3.8;
+    const duration = 3.6;
     const length = Math.floor(sr * duration);
     const impulse = this.ctx!.createBuffer(2, length, sr);
 
     for (let ch = 0; ch < 2; ch++) {
       const data = impulse.getChannelData(ch);
+      let cursor = Math.floor(sr * 0.008);
+      while (cursor < length) {
+        const t = cursor / length;
+        const density = 2600 - t * 1850; // 2600 pps early -> 750 pps late diffuse tail
+        const td = Math.max(10, Math.floor(sr / density));
+        const pos = cursor + Math.floor(Math.random() * td);
+        const width = Math.min(td - 1, 1 + Math.floor(t * 9 + Math.random() * (2 + t * 6)));
+        const env = Math.pow(1 - t, 2.45) * (0.2 + 0.8 * Math.min(1, (cursor / sr) * 16));
+        const sign = Math.random() < 0.5 ? -1 : 1;
+        const val = (sign * env * 1.15) / Math.sqrt(width);
+        for (let k = 0; k < width && pos + k < length; k++) {
+          data[pos + k] += val;
+        }
+        cursor += td;
+      }
+
+      // Progressive ISO marine-air lowpass smoothing across the DVN tail
       let lp = 0;
       for (let i = 0; i < length; i++) {
         const t = i / length;
-        const env = Math.pow(1 - t, 2.55) * (0.18 + 0.82 * Math.min(1, (i / sr) * 14));
-        const raw = (Math.random() * 2 - 1) * env;
-        // Progressive humid marine-air absorption darkens long horizon reflections
-        const alpha = 0.055 + (1 - t) * 0.18;
-        lp += alpha * (raw - lp);
-        data[i] = lp * 0.9;
+        const alpha = 0.06 + (1 - t) * 0.24;
+        lp += alpha * (data[i] - lp);
+        data[i] = lp * 0.85;
       }
     }
     return impulse;
@@ -372,6 +450,12 @@ export class CoastalAudioEngine {
   private buildGraph(): void {
     const ctx = this.ctx!;
 
+    // 25Hz master HPF removes sub-audible DC/brown drift so compressor headroom stays clean
+    this.masterHpf = ctx.createBiquadFilter();
+    this.masterHpf.type = 'highpass';
+    this.masterHpf.frequency.value = 25;
+    this.masterHpf.Q.value = 0.707;
+
     this.compressor = ctx.createDynamicsCompressor();
     this.compressor.threshold.value = -9;
     this.compressor.knee.value = 18;
@@ -385,6 +469,7 @@ export class CoastalAudioEngine {
     this.masterGain = ctx.createGain();
     this.masterGain.gain.value = 0.0001;
 
+    this.masterHpf.connect(this.compressor);
     this.compressor.connect(this.fadeGain);
     this.fadeGain.connect(this.masterGain);
     this.masterGain.connect(ctx.destination);
@@ -394,7 +479,7 @@ export class CoastalAudioEngine {
     this.reverbSendGain = ctx.createGain();
     this.reverbSendGain.gain.value = 0.48;
     this.reverbNode.connect(this.reverbSendGain);
-    this.reverbSendGain.connect(this.compressor);
+    this.reverbSendGain.connect(this.masterHpf);
 
     this.buildWavesLayer();
     this.buildRainLayer();
@@ -403,159 +488,281 @@ export class CoastalAudioEngine {
 
     this.thunderOutGain = ctx.createGain();
     this.thunderOutGain.gain.value = 0;
-    this.thunderOutGain.connect(this.compressor);
+    this.thunderOutGain.connect(this.masterHpf);
     this.thunderOutGain.connect(this.reverbNode);
 
     this.birdsOutGain = ctx.createGain();
     this.birdsOutGain.gain.value = 0;
-    this.birdsOutGain.connect(this.compressor);
+    this.birdsOutGain.connect(this.masterHpf);
     this.birdsOutGain.connect(this.reverbNode);
 
     this.foghornOutGain = ctx.createGain();
     this.foghornOutGain.gain.value = 0;
-    // Foghorns & harbor bells sit predominantly in open marine space (38% direct, 85% marine fog reverb)
+    // Foghorns & harbor bells sit predominantly in open marine space (42% direct, 92% marine fog reverb)
     const fogDry = ctx.createGain();
     fogDry.gain.value = 0.42;
     const fogWet = ctx.createGain();
     fogWet.gain.value = 0.92;
     this.foghornOutGain.connect(fogDry);
-    fogDry.connect(this.compressor);
+    fogDry.connect(this.masterHpf);
     this.foghornOutGain.connect(fogWet);
     fogWet.connect(this.reverbNode);
   }
 
   /**
-   * Restored continuous multi-band Ocean Waves engine:
-   * Combines a deep ocean horizon bed, low-passed brown swell body, sweeping pink surf crest,
-   * and delicate breaking white-water spray across stereo.
+   * 6-Layer Physically Grounded Hydro-Acoustic Ocean Wave Architecture:
+   * 1. Deep Ocean Floor Bed (uncorrelated stereo brown/pink, HPF 25Hz, LPF 230Hz, infragravity drift)
+   * 2. Far-Field Rolling Swells (ISO 9613-1 100m dual-pole LPF + gentle low-Q swell LPF)
+   * 3. Plunging Crash & Air-Tube Thump (spawned per breaking wave: 50-78Hz air-tube + 300Hz cavity collapse)
+   * 4. Turbulent Crest & Hinze-Scale Surf Wall (Deane-Stokes 2-4kHz spectral knee, low-Q <= 0.65, lateral peel)
+   * 5. Swash & Trailing Velvet Foam Fizz (low-density 320-820 pps Velvet Noise, phase-lagged behind crest)
+   * 6. Close-Shoreline van den Doel Minnaert Bubble Plume (off-thread 20-voice rising-pitch bubble pool)
    */
   private buildWavesLayer(): void {
     const ctx = this.ctx!;
     const outGain = ctx.createGain();
     outGain.gain.value = 0;
 
+    // Lateral panner for close breaking crests & peeling surf walls
     const panner = ctx.createStereoPanner();
     panner.pan.value = 0;
     panner.connect(outGain);
 
-    // Continuous deep ocean horizon bed
+    // Layer 1: Deep Ocean Floor Bed (wide uncorrelated stereo, prevents silence drop between sets)
     const bedSrc = this.createLoopingSource(this.brownBufferB!, 0.92);
     const bedFilter = ctx.createBiquadFilter();
     bedFilter.type = 'lowpass';
-    bedFilter.frequency.value = 175;
+    bedFilter.frequency.value = 215;
+    bedFilter.Q.value = 0.5;
     const baseBedGain = ctx.createGain();
-    baseBedGain.gain.value = 0.24;
+    baseBedGain.gain.value = 0.16;
     bedSrc.connect(bedFilter);
     bedFilter.connect(baseBedGain);
     baseBedGain.connect(outGain);
 
-    // Swell body (low brown noise)
-    const swellSrc = this.createLoopingSource(this.brownBufferA!, 1.0);
+    // Layer 2: Far-Field Rolling Swells with physical ISO 9613-1 100m air absorption (5.15 + 8.75 kHz)
+    const swellSrc = this.createLoopingSource(this.brownBufferA!, 0.98);
+    const isoLp1 = ctx.createBiquadFilter();
+    isoLp1.type = 'lowpass';
+    isoLp1.frequency.value = 5150;
+    isoLp1.Q.value = 0.5;
     const swellFilter = ctx.createBiquadFilter();
     swellFilter.type = 'lowpass';
-    swellFilter.frequency.value = 220;
-    swellFilter.Q.value = 0.9;
+    swellFilter.frequency.value = 260;
+    swellFilter.Q.value = 0.55; // Strictly low-Q to eliminate aeroacoustic wind coloration
     const swellGain = ctx.createGain();
-    swellGain.gain.value = 0.1;
-    swellSrc.connect(swellFilter);
+    swellGain.gain.value = 0.08;
+    swellSrc.connect(isoLp1);
+    isoLp1.connect(swellFilter);
     swellFilter.connect(swellGain);
-    swellGain.connect(panner);
+    swellGain.connect(outGain); // Wide stereo far-field bed
 
-    // Surf crest & wash (pink noise -> configurable bandpass/lowpass + hollow-wind notch)
+    // Layer 4: Turbulent Crest & Deane-Stokes Hinze-Scale Surf Wall (2-4kHz spectral knee)
     const crestSrc = this.createLoopingSource(this.pinkBufferA!, 1.0);
     const crestFilter = ctx.createBiquadFilter();
-    crestFilter.type = 'bandpass';
-    crestFilter.frequency.value = 460;
-    crestFilter.Q.value = 0.65;
+    crestFilter.type = 'lowpass';
+    crestFilter.frequency.value = 2400;
+    crestFilter.Q.value = 0.52;
     const crestNotch = ctx.createBiquadFilter();
     crestNotch.type = 'peaking';
     crestNotch.frequency.value = 580;
-    crestNotch.Q.value = 1.1;
-    crestNotch.gain.value = 0;
+    crestNotch.Q.value = 1.05;
+    crestNotch.gain.value = -5.5;
     const crestGain = ctx.createGain();
-    crestGain.gain.value = 0.05;
+    crestGain.gain.value = 0.03;
     crestSrc.connect(crestFilter);
     crestFilter.connect(crestNotch);
     crestNotch.connect(crestGain);
     crestGain.connect(panner);
 
-    // Breaking spray shimmer (white noise)
+    // Layer 5: Phase-Lagged Swash & Smooth Velvet Foam Fizz (1750-2700 pps, silky non-static shimmer)
+    const foamHp = ctx.createBiquadFilter();
+    foamHp.type = 'highpass';
+    foamHp.frequency.value = 3200;
+    foamHp.Q.value = 0.55;
+    const foamShelf = ctx.createBiquadFilter();
+    foamShelf.type = 'highshelf';
+    foamShelf.frequency.value = 6500;
+    foamShelf.gain.value = 0;
+    const foamLp = ctx.createBiquadFilter();
+    foamLp.type = 'lowpass';
+    foamLp.frequency.value = 8200;
+    foamLp.Q.value = 0.5;
+    const foamGain = ctx.createGain();
+    foamGain.gain.value = 0.003;
+
+    if (this.liquidWorklet) {
+      this.liquidWorklet.connect(foamHp, 0);
+    } else if (this.velvetFoamBuffer) {
+      const foamFallback = this.createLoopingSource(this.velvetFoamBuffer, 1.0);
+      foamFallback.connect(foamHp);
+    }
+    foamHp.connect(foamShelf);
+    foamShelf.connect(foamLp);
+    foamLp.connect(foamGain);
+    foamGain.connect(panner);
+
+    // Classic spray path (used for Original Surf Variant C comparison & light upper mist)
     const spraySrc = this.createLoopingSource(this.whiteBuffer!, 1.0);
     const sprayFilter = ctx.createBiquadFilter();
     sprayFilter.type = 'highpass';
-    sprayFilter.frequency.value = 2100;
+    sprayFilter.frequency.value = 2400;
     const sprayGain = ctx.createGain();
-    sprayGain.gain.value = 0.005;
+    sprayGain.gain.value = 0.003;
     spraySrc.connect(sprayFilter);
     sprayFilter.connect(sprayGain);
     sprayGain.connect(panner);
 
-    outGain.connect(this.compressor!);
+    // Layer 6: Close-Shoreline van den Doel Minnaert Bubble Plume (Worklet Output 1)
+    const bubbleHp = ctx.createBiquadFilter();
+    bubbleHp.type = 'highpass';
+    bubbleHp.frequency.value = 480;
+    const bubbleLp = ctx.createBiquadFilter();
+    bubbleLp.type = 'lowpass';
+    bubbleLp.frequency.value = 6800;
+    const bubbleGain = ctx.createGain();
+    bubbleGain.gain.value = 0.22;
+    if (this.liquidWorklet) {
+      this.liquidWorklet.connect(bubbleHp, 1);
+      bubbleHp.connect(bubbleLp);
+      bubbleLp.connect(bubbleGain);
+      bubbleGain.connect(outGain);
+    }
+
+    outGain.connect(this.masterHpf!);
     const waveRevSend = ctx.createGain();
-    waveRevSend.gain.value = 0.18;
+    waveRevSend.gain.value = 0.16;
     outGain.connect(waveRevSend);
     waveRevSend.connect(this.reverbNode!);
 
     this.wavesNodes = {
       outGain,
+      baseBedGain,
       swellGain,
       swellFilter,
       crestGain,
       crestFilter,
       crestNotch,
+      foamGain,
+      foamHp,
+      foamShelf,
       sprayGain,
       sprayFilter,
+      bubbleGain,
       panner,
-      baseBedGain,
     };
   }
 
+  /**
+   * 4-Layer Physically Grounded Coastal Rain Architecture:
+   * 1. Far-Field Diffuse Sheet: Smooth 2200 pps Velvet + Kellet stereo pink -> HPF (3.8kHz->850Hz) + ISO 9613-1 LPF
+   * 2. Mid-Field Granular / "Boiling" Anti-Wind Bridge: Hansen width-extended sparse grit noise
+   * 3. Foreground Discrete Surface Impacts: Poisson scheduler driving water plinks, canopy drips, or Farnell wood modal bank
+   * 4. Foreground Puddle van den Doel Minnaert Bubbles + Liu et al. dipole impact clicks (wind-suppressed)
+   */
   private buildRainLayer(): void {
     const ctx = this.ctx!;
     const outGain = ctx.createGain();
     outGain.gain.value = 0;
 
-    const srcA = this.createLoopingSource(this.pinkBufferB!, 1.04);
-    const bedFilterA = ctx.createBiquadFilter();
-    bedFilterA.type = 'bandpass';
-    bedFilterA.frequency.value = 1800;
-    bedFilterA.Q.value = 0.55;
-    const bedGainA = ctx.createGain();
-    bedGainA.gain.value = 0.45;
-    srcA.connect(bedFilterA);
-    bedFilterA.connect(bedGainA);
-    bedGainA.connect(outGain);
+    // Layer 1: Far-Field Diffuse Sheet (uncorrelated L/R, HPF + ISO 9613-1 distance LPF, NO narrow bandpass!)
+    const sheetHp = ctx.createBiquadFilter();
+    sheetHp.type = 'highpass';
+    sheetHp.frequency.value = 2800;
+    sheetHp.Q.value = 0.55;
+    const sheetIsoLp = ctx.createBiquadFilter();
+    sheetIsoLp.type = 'lowpass';
+    sheetIsoLp.frequency.value = 6500; // ISO 9613-1 ~50m outdoor air absorption
+    sheetIsoLp.Q.value = 0.5;
+    const sheetGain = ctx.createGain();
+    sheetGain.gain.value = 0.22;
 
-    const srcB = this.createLoopingSource(this.pinkBufferA!, 0.87);
-    const bedFilterB = ctx.createBiquadFilter();
-    bedFilterB.type = 'lowpass';
-    bedFilterB.frequency.value = 950;
-    const bedGainB = ctx.createGain();
-    bedGainB.gain.value = 0.25;
-    srcB.connect(bedFilterB);
-    bedFilterB.connect(bedGainB);
-    bedGainB.connect(outGain);
+    if (this.liquidWorklet) {
+      this.liquidWorklet.connect(sheetHp, 3);
+    } else {
+      const sheetFallback = this.createLoopingSource(this.pinkBufferB!, 1.03);
+      sheetFallback.connect(sheetHp);
+    }
+    sheetHp.connect(sheetIsoLp);
+    sheetIsoLp.connect(sheetGain);
+    sheetGain.connect(outGain);
 
-    const srcC = this.createLoopingSource(this.whiteBuffer!, 1.02);
-    const hissFilter = ctx.createBiquadFilter();
-    hissFilter.type = 'highpass';
-    hissFilter.frequency.value = 3800;
-    const hissGain = ctx.createGain();
-    hissGain.gain.value = 0.08;
-    srcC.connect(hissFilter);
-    hissFilter.connect(hissGain);
-    hissGain.connect(outGain);
+    // Layer 2: Mid-Field Granular / "Boiling" Anti-Wind Bridge (Hansen Sparse Grit Noise)
+    const boilingHp = ctx.createBiquadFilter();
+    boilingHp.type = 'highpass';
+    boilingHp.frequency.value = 1050;
+    boilingHp.Q.value = 0.55;
+    const boilingLp = ctx.createBiquadFilter();
+    boilingLp.type = 'lowpass';
+    boilingLp.frequency.value = 7800;
+    boilingLp.Q.value = 0.55;
+    const boilingGain = ctx.createGain();
+    boilingGain.gain.value = 0.24;
 
-    outGain.connect(this.compressor!);
+    if (this.liquidWorklet) {
+      this.liquidWorklet.connect(boilingHp, 2);
+    } else if (this.sparseRainBuffer) {
+      const sparseFallback = this.createLoopingSource(this.sparseRainBuffer, 1.0);
+      sparseFallback.connect(boilingHp);
+    }
+    boilingHp.connect(boilingLp);
+    boilingLp.connect(boilingGain);
+    boilingGain.connect(outGain);
+
+    // Layer 4: Foreground Puddle van den Doel Minnaert Bubbles + Dipole Clicks (Worklet Output 4)
+    const bubbleHp = ctx.createBiquadFilter();
+    bubbleHp.type = 'highpass';
+    bubbleHp.frequency.value = 340;
+    const bubbleGain = ctx.createGain();
+    bubbleGain.gain.value = 0.42;
+    if (this.liquidWorklet) {
+      this.liquidWorklet.connect(bubbleHp, 4);
+      bubbleHp.connect(bubbleGain);
+      bubbleGain.connect(outGain);
+    }
+
+    // Farnell Wood Modal Resonator Bank (for Variant C: Wood Deck & Shelter)
+    const woodInput = ctx.createGain();
+    woodInput.gain.value = 1.0;
+    const woodOutGain = ctx.createGain();
+    woodOutGain.gain.value = 0;
+    const woodModes = [
+      {f: 125, q: 1.8, g: 0.42},
+      {f: 250, q: 2.2, g: 0.55},
+      {f: 395, q: 2.5, g: 0.48},
+      {f: 560, q: 2.7, g: 0.36},
+      {f: 790, q: 3.0, g: 0.28},
+    ];
+    for (const m of woodModes) {
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.value = m.f;
+      bp.Q.value = m.q;
+      const mg = ctx.createGain();
+      mg.gain.value = m.g;
+      woodInput.connect(bp);
+      bp.connect(mg);
+      mg.connect(woodOutGain);
+    }
+    woodOutGain.connect(outGain);
+
+    outGain.connect(this.masterHpf!);
+    const rainRevSend = ctx.createGain();
+    rainRevSend.gain.value = 0.14;
+    outGain.connect(rainRevSend);
+    rainRevSend.connect(this.reverbNode!);
 
     this.rainNodes = {
       outGain,
-      bedGainA,
-      bedFilterA,
-      bedGainB,
-      bedFilterB,
-      hissGain,
-      hissFilter,
+      sheetGain,
+      sheetHp,
+      sheetIsoLp,
+      boilingGain,
+      boilingHp,
+      boilingLp,
+      bubbleGain,
+      woodInput,
+      woodOutGain,
     };
   }
 
@@ -601,7 +808,7 @@ export class CoastalAudioEngine {
     whistleFilter.connect(whistleGain);
     whistleGain.connect(panner);
 
-    outGain.connect(this.compressor!);
+    outGain.connect(this.masterHpf!);
     const windRevSend = ctx.createGain();
     windRevSend.gain.value = 0.24;
     outGain.connect(windRevSend);
@@ -646,7 +853,7 @@ export class CoastalAudioEngine {
     shingleFilter.connect(shingleGain);
     shingleGain.connect(outGain);
 
-    outGain.connect(this.compressor!);
+    outGain.connect(this.masterHpf!);
 
     this.gravelNodes = {
       outGain,
@@ -669,60 +876,66 @@ export class CoastalAudioEngine {
       const w = this.mix.waves;
       const wi = w.intensity / 100;
       const v = w.variant || 'a';
-      this.wavesNodes.outGain.gain.setTargetAtTime(toGain(w.enabled, w.level, 0.92), now, tau);
+      this.wavesNodes.outGain.gain.setTargetAtTime(toGain(w.enabled, w.level, 0.94), now, tau);
 
-      if (v === 'b') {
-        // Flat-Foam Surf: switch from windy bandpass sweep to flat broadband lowpass + hollow-wind notch
+      if (v === 'c') {
+        // Original Surf (C): baseline comparison with flat-foam anti-wind cleanup
         this.wavesNodes.crestFilter.type = 'lowpass';
         this.wavesNodes.crestFilter.Q.setTargetAtTime(0.45, now, tau);
-        this.wavesNodes.crestNotch.gain.setTargetAtTime(-7.5, now, tau);
-        this.wavesNodes.baseBedGain.gain.setTargetAtTime(0.08 + wi * 0.14, now, tau);
-        this.wavesNodes.sprayFilter.frequency.setTargetAtTime(2700, now, tau);
-      } else if (v === 'c') {
-        // Crisp Swash: flat broadband surf + quiet troughs + bright sparkling shoreline fizz
+        this.wavesNodes.crestNotch.gain.setTargetAtTime(-7.0, now, tau);
+        this.wavesNodes.foamHp.frequency.setTargetAtTime(3400, now, tau);
+        this.wavesNodes.foamShelf.gain.setTargetAtTime(-1.5, now, tau);
+        this.wavesNodes.bubbleGain.gain.setTargetAtTime(0.04, now, tau);
+      } else if (v === 'b') {
+        // Spilling Beach (B): gentle sandy-slope spilling breakers + silky Velvet foam swash
         this.wavesNodes.crestFilter.type = 'lowpass';
-        this.wavesNodes.crestFilter.Q.setTargetAtTime(0.42, now, tau);
-        this.wavesNodes.crestNotch.gain.setTargetAtTime(-9.0, now, tau);
-        this.wavesNodes.baseBedGain.gain.setTargetAtTime(0.03 + wi * 0.07, now, tau);
-        this.wavesNodes.sprayFilter.frequency.setTargetAtTime(3200, now, tau);
+        this.wavesNodes.crestFilter.Q.setTargetAtTime(0.5, now, tau);
+        this.wavesNodes.crestNotch.gain.setTargetAtTime(-6.0, now, tau);
+        this.wavesNodes.foamHp.frequency.setTargetAtTime(3000, now, tau);
+        this.wavesNodes.foamShelf.gain.setTargetAtTime(0, now, tau);
+        this.wavesNodes.bubbleGain.gain.setTargetAtTime(0.11 + wi * 0.07, now, tau);
       } else {
-        // Original Surf (A): exact baseline engine
-        this.wavesNodes.crestFilter.type = 'bandpass';
-        this.wavesNodes.crestFilter.Q.setTargetAtTime(0.65, now, tau);
-        this.wavesNodes.crestNotch.gain.setTargetAtTime(0, now, tau);
-        this.wavesNodes.baseBedGain.gain.setTargetAtTime(0.14 + wi * 0.28, now, tau);
-        this.wavesNodes.sprayFilter.frequency.setTargetAtTime(2100, now, tau);
+        // Hydro-Acoustic Surf (A): full 6-layer plunging + Hinze-scale wall + Velvet foam + Minnaert bubbles
+        this.wavesNodes.crestFilter.type = 'lowpass';
+        this.wavesNodes.crestFilter.Q.setTargetAtTime(0.54, now, tau);
+        this.wavesNodes.crestNotch.gain.setTargetAtTime(-5.5, now, tau);
+        this.wavesNodes.foamHp.frequency.setTargetAtTime(3200, now, tau);
+        this.wavesNodes.foamShelf.gain.setTargetAtTime(0.5, now, tau);
+        this.wavesNodes.bubbleGain.gain.setTargetAtTime(0.13 + wi * 0.09, now, tau);
       }
     }
 
-    // 2. Rain parameters per variant
+    // 2. Rain parameters per variant (4-layer physical droplet + surface material models)
     if (this.rainNodes) {
       const r = this.mix.rain;
       const ri = r.intensity / 100;
       const v = r.variant || 'a';
-      this.rainNodes.outGain.gain.setTargetAtTime(toGain(r.enabled, r.level, 0.62), now, tau);
+      this.rainNodes.outGain.gain.setTargetAtTime(toGain(r.enabled, r.level, 0.72), now, tau);
 
       if (v === 'b') {
-        // Velvet Mist: softer, warmer coastal drizzle
-        this.rainNodes.bedFilterA.frequency.setTargetAtTime(1100 + ri * 1050, now, tau);
-        this.rainNodes.bedFilterB.frequency.setTargetAtTime(420 + ri * 580, now, tau);
-        this.rainNodes.bedGainB.gain.setTargetAtTime(0.06 + ri * 0.26, now, tau);
-        this.rainNodes.hissFilter.frequency.setTargetAtTime(5200 - ri * 1200, now, tau);
-        this.rainNodes.hissGain.gain.setTargetAtTime(0.03 + ri * 0.1, now, tau);
+        // Canopy Foliage: high diffuse leaf-patter bed + coalesced heavy edge drips
+        this.rainNodes.sheetHp.frequency.setTargetAtTime(3200 - ri * 1700, now, tau);
+        this.rainNodes.sheetIsoLp.frequency.setTargetAtTime(6400 - ri * 900, now, tau);
+        this.rainNodes.boilingHp.frequency.setTargetAtTime(1650 - ri * 450, now, tau);
+        this.rainNodes.boilingLp.frequency.setTargetAtTime(7200, now, tau);
+        this.rainNodes.bubbleGain.gain.setTargetAtTime(0.22 + ri * 0.12, now, tau);
+        this.rainNodes.woodOutGain.gain.setTargetAtTime(0.0001, now, tau);
       } else if (v === 'c') {
-        // Deck Patter: warmer mid-low resonant rain body
-        this.rainNodes.bedFilterA.frequency.setTargetAtTime(980 + ri * 1200, now, tau);
-        this.rainNodes.bedFilterB.frequency.setTargetAtTime(680 + ri * 1150, now, tau);
-        this.rainNodes.bedGainB.gain.setTargetAtTime(0.18 + ri * 0.48, now, tau);
-        this.rainNodes.hissFilter.frequency.setTargetAtTime(4200 - ri * 1300, now, tau);
-        this.rainNodes.hissGain.gain.setTargetAtTime(0.05 + ri * 0.16, now, tau);
+        // Wood Deck & Shelter: Farnell wood modal bank + warm ISO-muffled outdoor rain sheet
+        this.rainNodes.sheetHp.frequency.setTargetAtTime(1600 - ri * 850, now, tau);
+        this.rainNodes.sheetIsoLp.frequency.setTargetAtTime(3400 - ri * 800, now, tau);
+        this.rainNodes.boilingHp.frequency.setTargetAtTime(820, now, tau);
+        this.rainNodes.boilingLp.frequency.setTargetAtTime(4800, now, tau);
+        this.rainNodes.bubbleGain.gain.setTargetAtTime(0.14 + ri * 0.08, now, tau);
+        this.rainNodes.woodOutGain.gain.setTargetAtTime(1.15 + ri * 0.35, now, tau);
       } else {
-        // Natural Drops (A)
-        this.rainNodes.bedFilterA.frequency.setTargetAtTime(1450 + ri * 1650, now, tau);
-        this.rainNodes.bedFilterB.frequency.setTargetAtTime(520 + ri * 940, now, tau);
-        this.rainNodes.bedGainB.gain.setTargetAtTime(0.08 + ri * 0.42, now, tau);
-        this.rainNodes.hissFilter.frequency.setTargetAtTime(4800 - ri * 1550, now, tau);
-        this.rainNodes.hissGain.gain.setTargetAtTime(0.04 + ri * 0.17, now, tau);
+        // Open Water & Puddles (A): ISO air-absorbed sheet + Hansen sparse boiling + Minnaert puddle bubbles
+        this.rainNodes.sheetHp.frequency.setTargetAtTime(3800 - ri * 2850, now, tau);
+        this.rainNodes.sheetIsoLp.frequency.setTargetAtTime(6500 - ri * 1700, now, tau);
+        this.rainNodes.boilingHp.frequency.setTargetAtTime(1100 - ri * 300, now, tau);
+        this.rainNodes.boilingLp.frequency.setTargetAtTime(8200 - ri * 1400, now, tau);
+        this.rainNodes.bubbleGain.gain.setTargetAtTime(0.55 + ri * 0.25, now, tau);
+        this.rainNodes.woodOutGain.gain.setTargetAtTime(0.0001, now, tau);
       }
     }
 
@@ -781,47 +994,69 @@ export class CoastalAudioEngine {
       this.telemetry.lightningFlash = 0;
     }
 
-    // 1. Restored Continuous Ocean Wave Engine (A: Original Surf, B: Warm Surf, C: Slow Rollers)
+    // 1. 6-Layer Physically Grounded Hydro-Acoustic Ocean Wave Engine
+    // Wave Group State Machine summing three incommensurable periods + slow infragravity drift
     const wavesCfg = this.mix.waves;
     const wi = wavesCfg.intensity / 100;
     const waveVar: LayerVariant = wavesCfg.variant || 'a';
+    const infragravity =
+      0.74 +
+      0.16 * Math.sin((t * 2 * Math.PI) / 41.3) +
+      0.1 * Math.sin((t * 2 * Math.PI) / 67.9 + 1.7);
+    const waveGroupEnv =
+      0.55 +
+      0.2 * Math.sin((t * 2 * Math.PI) / 8.7) +
+      0.15 * Math.sin((t * 2 * Math.PI) / 11.3 + 0.9) +
+      0.1 * Math.sin((t * 2 * Math.PI) / 13.1 + 2.3);
 
     if (now >= this.nextWaveAt) {
-      const periodScale = waveVar === 'c' ? 1.32 : 1.0;
-      const minPeriod = (9.5 - wi * 5.0) * periodScale;
-      const maxPeriod = (15.0 - wi * 6.8) * periodScale;
+      const periodScale = waveVar === 'b' ? 1.15 : 1.0;
+      const minPeriod = (9.2 - wi * 4.5) * periodScale;
+      const maxPeriod = (14.4 - wi * 6.0) * periodScale;
       const duration = minPeriod + Math.random() * (maxPeriod - minPeriod);
-      const peakRatio = 0.28 + Math.random() * 0.14 - wi * 0.07;
-      const amplitude = 0.55 + Math.random() * 0.45;
-      const pan = (Math.random() - 0.5) * (waveVar === 'c' ? 0.65 : 0.28 + wi * 0.25);
+      // Asymmetric Stokes/bore crest peaking near ~0.37 of period (never symmetric 0.50 sine!)
+      const peakRatio = 0.31 + Math.random() * 0.1 - wi * 0.05;
+      const setBoost = 0.62 + waveGroupEnv * 0.52;
+      const amplitude = Math.min(1.18, (0.45 + Math.random() * 0.55) * setBoost);
+      // Lateral peel across stereo over 1.3-2.8s as the breaker travels along the shoreline
+      const peelDir = Math.random() < 0.5 ? 1 : -1;
+      const peelSpan = 0.32 + wi * 0.36;
+      const panStart = peelDir * (-peelSpan * (0.45 + Math.random() * 0.45));
+      const panEnd = peelDir * (peelSpan * (0.45 + Math.random() * 0.45));
 
       this.activeWaves.push({
         startTime: now,
         duration,
         peakRatio,
         amplitude,
-        pan,
+        panStart,
+        panEnd,
         plunged: false,
       });
 
-      const overlap = 0.68 + Math.random() * 0.34 - wi * 0.14;
-      this.nextWaveAt = now + duration * Math.max(0.45, overlap);
+      // Leave genuine quiet troughs between wave sets while overlapping slightly in heavy storms
+      const setGap = waveGroupEnv < 0.48 ? 1.08 : 0.78;
+      const overlap = setGap + Math.random() * 0.28 - wi * 0.16;
+      this.nextWaveAt = now + duration * Math.max(0.52, overlap);
     }
 
-    if (wi > 0.42 && waveVar !== 'c' && now >= this.nextSecondaryWaveAt) {
-      const duration = 5.2 + Math.random() * 4.5;
+    if (wi > 0.48 && waveVar !== 'c' && now >= this.nextSecondaryWaveAt) {
+      const duration = 5.8 + Math.random() * 4.2;
+      const panStart = (Math.random() - 0.5) * 0.8;
       this.activeWaves.push({
         startTime: now,
         duration,
-        peakRatio: 0.24 + Math.random() * 0.1,
-        amplitude: 0.35 + wi * 0.4 * Math.random(),
-        pan: (Math.random() - 0.5) * 0.62,
+        peakRatio: 0.29 + Math.random() * 0.08,
+        amplitude: 0.38 + wi * 0.42 * Math.random(),
+        panStart,
+        panEnd: Math.max(-0.65, Math.min(0.65, panStart + (Math.random() - 0.5) * 0.55)),
         plunged: false,
       });
-      this.nextSecondaryWaveAt = now + (11 - wi * 5.5) + Math.random() * 7;
+      this.nextSecondaryWaveAt = now + (12 - wi * 5.8) + Math.random() * 7.5;
     }
 
-    let totalCrest = 0;
+    let totalSwell = 0;
+    let totalCrestWall = 0;
     let totalBackwash = 0;
     let weightedPan = 0;
     let panWeight = 0;
@@ -833,27 +1068,58 @@ export class CoastalAudioEngine {
       const u = Math.max(0, Math.min(1, (now - w.startTime) / w.duration));
       if (i === this.activeWaves.length - 1) primaryPhase = u;
 
-      let env: number;
+      // Asymmetric Stokes/bore wave envelope: steep pitched-forward rise, slow decaying run-up
+      let swellEnv: number;
       if (u < w.peakRatio) {
         const rise = u / w.peakRatio;
-        env = Math.pow(Math.sin(rise * Math.PI * 0.5), 1.65);
+        swellEnv = Math.pow(Math.sin(rise * Math.PI * 0.5), 1.85);
       } else {
         const fall = (u - w.peakRatio) / (1 - w.peakRatio);
-        env = Math.pow(Math.cos(fall * Math.PI * 0.5), 1.45);
+        swellEnv = Math.pow(Math.cos(fall * Math.PI * 0.5), 1.35);
       }
 
-      const amp = env * w.amplitude;
-      totalCrest += amp;
-      weightedPan += w.pan * amp;
+      const amp = swellEnv * w.amplitude;
+      totalSwell += amp;
+
+      // Lateral peel position progresses across stereo as the crest breaks
+      const peelProgress = Math.max(0, Math.min(1, (u - w.peakRatio * 0.55) / 0.48));
+      const curPan = w.panStart + (w.panEnd - w.panStart) * peelProgress;
+      weightedPan += curPan * amp;
       panWeight += amp;
 
-      if (u > w.peakRatio * 0.78) {
-        const bwU = (u - w.peakRatio * 0.78) / (1 - w.peakRatio * 0.78);
-        totalBackwash += Math.sin(bwU * Math.PI) * Math.pow(1 - bwU, 0.55) * w.amplitude;
+      // Layer 3: Plunging Crash & Air-Tube Thump triggered once near crest collapse
+      if (
+        !w.plunged &&
+        wavesCfg.enabled &&
+        waveVar !== 'c' &&
+        u >= w.peakRatio * 0.8 &&
+        w.amplitude * (0.45 + wi * 0.75) > (waveVar === 'b' ? 0.52 : 0.36)
+      ) {
+        w.plunged = true;
+        this.spawnPlungingWaveCrash(now, w, wi, waveVar);
+      }
+
+      // Layer 4: Threshold-gated Turbulent Surf Wall (sharp onset at break, 2-4s turbulent wash)
+      if (u >= w.peakRatio * 0.65) {
+        const breakU = (u - w.peakRatio * 0.65) / (1 - w.peakRatio * 0.65);
+        const wallEnv =
+          breakU < 0.16
+            ? Math.sin((breakU / 0.16) * Math.PI * 0.5)
+            : Math.pow(Math.cos(((breakU - 0.16) / 0.84) * Math.PI * 0.5), 1.5);
+        totalCrestWall += wallEnv * w.amplitude;
+      }
+
+      // Layer 5: Phase-lagged Swash & Velvet Foam Fizz (1.0-1.8s behind crest, lingers as foam drains)
+      const lagStart = Math.min(0.75, w.peakRatio + 1.15 / Math.max(4.5, w.duration));
+      if (u > lagStart) {
+        const bwU = (u - lagStart) / (1 - lagStart);
+        const swashEnv = Math.sin(bwU * Math.PI) * Math.pow(1 - bwU, 0.42);
+        totalBackwash += swashEnv * w.amplitude;
       }
     }
 
-    const waveEnergy = Math.min(1.25, totalCrest);
+    const waveEnergy = Math.min(1.22, totalSwell);
+    const crestWallEnergy = Math.min(1.18, totalCrestWall);
     const backwashEnergy = Math.min(1.15, totalBackwash);
     const avgPan = panWeight > 0.01 ? weightedPan / panWeight : 0;
 
@@ -862,40 +1128,59 @@ export class CoastalAudioEngine {
     this.telemetry.backwashEnergy = Math.min(1, backwashEnergy);
 
     if (this.wavesNodes && wavesCfg.enabled) {
-      let swellGainTarget = 0.14 + waveEnergy * (0.42 + wi * 0.42);
-      let swellFreqTarget = 125 + waveEnergy * (150 + wi * 240);
-      let crestGainTarget = 0.04 + Math.pow(waveEnergy, 1.35) * (0.26 + wi * 0.48);
-      let crestFreqTarget = 290 + waveEnergy * (480 + wi * 1100);
-      let sprayGainTarget =
-        Math.pow(Math.max(0, waveEnergy - 0.18), 1.8) * (0.04 + wi * 0.24) +
-        backwashEnergy * (0.02 + wi * 0.08);
+      // Layer 1: Deep Ocean Floor Bed with slow infragravity modulation
+      const bedFloor = (waveVar === 'c' ? 0.09 : 0.07) + wi * 0.14;
+      this.wavesNodes.baseBedGain.gain.setTargetAtTime(bedFloor * infragravity, now, 0.35);
+
+      // Layer 2: Far-Field Rolling Swells (gentle low-Q movement, never sweeping high)
+      let swellGainTarget = 0.06 + Math.pow(waveEnergy, 1.2) * (0.38 + wi * 0.42);
+      let swellFreqTarget = 115 + waveEnergy * (115 + wi * 165);
+
+      // Layer 4: Deane-Stokes Hinze-Scale Surf Wall (stays in 1.7-3.6kHz knee instead of sweeping like wind!)
+      let crestGainTarget = 0.012 + Math.pow(crestWallEnergy, 1.35) * (0.24 + wi * 0.44);
+      let crestFreqTarget = 1750 + crestWallEnergy * (950 + wi * 1250);
+
+      // Layer 5: Smooth silky Velvet Foam shimmer strictly phase-lagged on receding swash
+      let foamGainTarget = Math.pow(Math.max(0, backwashEnergy - 0.04), 1.15) * (0.065 + wi * 0.085);
+      let sprayGainTarget = Math.pow(Math.max(0, crestWallEnergy - 0.3), 1.6) * (0.014 + wi * 0.055);
 
       if (waveVar === 'b') {
-        // Flat-Foam Surf: deep water roll leads on waveEnergy; broadband foamy wash follows on backwashEnergy!
-        swellGainTarget = 0.09 + waveEnergy * (0.48 + wi * 0.46);
-        swellFreqTarget = 95 + waveEnergy * (110 + wi * 145);
-        // Crest wash driven heavily by trailing backwash phase (phase lag breaks wind illusion)
-        const washDrive = Math.min(1.15, waveEnergy * 0.35 + backwashEnergy * 0.85);
-        crestGainTarget = 0.015 + Math.pow(washDrive, 1.45) * (0.28 + wi * 0.44);
-        crestFreqTarget = 380 + washDrive * (1150 + wi * 1900);
-        // Crisp fizzing foam peaks strictly during receding shoreline wash
-        sprayGainTarget = Math.pow(Math.max(0, backwashEnergy - 0.08), 1.35) * (0.07 + wi * 0.18);
+        // Spilling Beach: smoother extended surf wall, lush velvety shoreline foam
+        swellGainTarget = 0.07 + Math.pow(waveEnergy, 1.15) * (0.34 + wi * 0.36);
+        swellFreqTarget = 110 + waveEnergy * (100 + wi * 140);
+        crestGainTarget = 0.016 + Math.pow(crestWallEnergy, 1.25) * (0.22 + wi * 0.38);
+        crestFreqTarget = 1550 + crestWallEnergy * (850 + wi * 1150);
+        foamGainTarget = Math.pow(Math.max(0, backwashEnergy - 0.03), 1.1) * (0.08 + wi * 0.095);
       } else if (waveVar === 'c') {
-        // Crisp Swash: deep quiet troughs between waves + sparkling high-frequency sandy foam swash
-        swellGainTarget = 0.035 + Math.pow(waveEnergy, 1.35) * (0.46 + wi * 0.44);
-        swellFreqTarget = 88 + waveEnergy * (95 + wi * 130);
-        const washDrive = Math.min(1.15, waveEnergy * 0.25 + backwashEnergy * 0.95);
-        crestGainTarget = 0.008 + Math.pow(washDrive, 1.65) * (0.24 + wi * 0.4);
-        crestFreqTarget = 420 + washDrive * (1450 + wi * 2200);
-        sprayGainTarget = Math.pow(Math.max(0, backwashEnergy - 0.05), 1.2) * (0.11 + wi * 0.24);
+        // Original Surf (comparison baseline with flat-foam anti-wind cleanup)
+        const washDrive = Math.min(1.15, waveEnergy * 0.4 + backwashEnergy * 0.8);
+        swellGainTarget = 0.09 + waveEnergy * (0.45 + wi * 0.44);
+        swellFreqTarget = 100 + waveEnergy * (115 + wi * 150);
+        crestGainTarget = 0.015 + Math.pow(washDrive, 1.4) * (0.28 + wi * 0.44);
+        crestFreqTarget = 420 + washDrive * (1200 + wi * 1850);
+        foamGainTarget = Math.pow(Math.max(0, backwashEnergy - 0.06), 1.3) * (0.035 + wi * 0.05);
+        sprayGainTarget = Math.pow(Math.max(0, backwashEnergy - 0.08), 1.35) * (0.05 + wi * 0.13);
       }
 
       this.wavesNodes.swellGain.gain.setTargetAtTime(swellGainTarget, now, 0.16);
-      this.wavesNodes.swellFilter.frequency.setTargetAtTime(swellFreqTarget, now, 0.18);
-      this.wavesNodes.crestGain.gain.setTargetAtTime(crestGainTarget, now, 0.14);
+      this.wavesNodes.swellFilter.frequency.setTargetAtTime(swellFreqTarget, now, 0.2);
+      this.wavesNodes.crestGain.gain.setTargetAtTime(crestGainTarget, now, 0.12);
       this.wavesNodes.crestFilter.frequency.setTargetAtTime(crestFreqTarget, now, 0.18);
+      this.wavesNodes.foamGain.gain.setTargetAtTime(foamGainTarget, now, 0.14);
       this.wavesNodes.sprayGain.gain.setTargetAtTime(sprayGainTarget, now, 0.14);
-      this.wavesNodes.panner.pan.setTargetAtTime(Math.max(-0.55, Math.min(0.55, avgPan)), now, 0.35);
+      this.wavesNodes.panner.pan.setTargetAtTime(Math.max(-0.62, Math.min(0.62, avgPan)), now, 0.22);
+
+      // Keep foam density above 1554 pps smoothness threshold so velvet noise stays silky, never static-like
+      const foamPps = 1750 + backwashEnergy * 480 + wi * 480;
+      const waveBubDrive = Math.min(1, crestWallEnergy * 0.65 + backwashEnergy * 0.55);
+      const waveBubRate = waveVar === 'c' ? 3 : 5 + waveBubDrive * (14 + wi * 36);
+      const waveBubGain = waveVar === 'c' ? 0.05 : 0.12 + waveBubDrive * (0.28 + wi * 0.3);
+      this.setWorkletParam('foamDensity', foamPps, now, 0.2);
+      this.setWorkletParam('waveBubbleRate', waveBubRate, now, 0.16);
+      this.setWorkletParam('waveBubbleGain', waveBubGain, now, 0.16);
+    } else {
+      this.setWorkletParam('waveBubbleRate', 0, now, 0.12);
+      this.setWorkletParam('waveBubbleGain', 0, now, 0.12);
     }
 
     // 2. Organic Wind (A: Open Breeze, B: Dune Reeds, C: Deep Draft)
@@ -950,26 +1235,55 @@ export class CoastalAudioEngine {
       this.windNodes.panner.pan.setTargetAtTime(windPan, now, 0.4);
     }
 
-    // 3. Rain (A: Natural Drops, B: Velvet Mist, C: Deck Patter)
+    // 3. 4-Layer Physically Grounded Rain (A: Open Water & Puddles, B: Canopy Foliage, C: Wood Deck & Shelter)
     const rainCfg = this.mix.rain;
     const rainI = rainCfg.intensity / 100;
     const rainVar: LayerVariant = rainCfg.variant || 'a';
-    if (this.rainNodes && rainCfg.enabled) {
-      const squallMod =
-        0.72 + 0.28 * (0.5 + 0.3 * Math.sin(t * 0.173) + 0.2 * Math.sin(t * 0.419 + 2.1));
-      const gustCoupling = 1 + gustShaped * rainI * 0.32;
-      const bedScale = rainVar === 'b' ? 0.78 : rainVar === 'c' ? 0.92 : 1.0;
-      this.rainNodes.bedGainA.gain.setTargetAtTime(
-        (0.24 + rainI * 0.46) * squallMod * gustCoupling * bedScale,
-        now,
-        0.25,
-      );
+    const windSuppress = windCfg.enabled ? (windCfg.level / 100) * windI : 0;
 
-      if (now >= this.nextRainDropAt) {
-        this.spawnRaindropPlink(now, rainI, rainVar);
-        const baseInterval = (rainVar === 'c' ? 0.17 : 0.26) - rainI * 0.14;
-        this.nextRainDropAt = now + Math.max(0.04, baseInterval * (0.4 + Math.random() * 1.4));
+    if (this.rainNodes && rainCfg.enabled && rainCfg.level > 0) {
+      const squallMod =
+        0.78 + 0.22 * (0.5 + 0.3 * Math.sin(t * 0.173) + 0.2 * Math.sin(t * 0.419 + 2.1));
+      const gustCoupling = 1 + this.telemetry.gustEnergy * rainI * 0.28;
+
+      // Layer 1: Far-field diffuse sheet (grows smoothly with rainfall rate, never windy)
+      const sheetScale = rainVar === 'c' ? 0.65 : rainVar === 'b' ? 0.88 : 1.0;
+      const sheetLevel = (0.08 + Math.pow(rainI, 1.15) * 0.52) * squallMod * gustCoupling * sheetScale;
+      this.rainNodes.sheetGain.gain.setTargetAtTime(sheetLevel, now, 0.22);
+
+      // Layer 2: Mid-field Hansen Sparse Grit "Boiling" Anti-Wind Bridge
+      const boilScale = rainVar === 'b' ? 1.15 : rainVar === 'c' ? 0.62 : 1.0;
+      const boilLevel = (0.14 + Math.pow(rainI, 0.95) * 0.48) * squallMod * boilScale;
+      this.rainNodes.boilingGain.gain.setTargetAtTime(boilLevel, now, 0.18);
+      this.setWorkletParam('rainSparseRate', 95 + Math.pow(rainI, 1.15) * 680, now, 0.18);
+      this.setWorkletParam('rainGrit', 0.5 + rainI * 0.14, now, 0.2);
+
+      // Layer 4: Off-thread van den Doel Minnaert Puddle Bubbles + Dipole Clicks
+      const bubRateScale = rainVar === 'a' ? 1.0 : rainVar === 'b' ? 0.45 : 0.32;
+      const bubRate = (12 + Math.pow(rainI, 1.1) * 76) * bubRateScale;
+      const bubGain = (0.48 + rainI * 0.58) * (rainVar === 'a' ? 1.0 : 0.72);
+      this.setWorkletParam('rainBubbleRate', bubRate, now, 0.16);
+      this.setWorkletParam('rainBubbleGain', bubGain, now, 0.16);
+      this.setWorkletParam('rainIntensity', rainI, now, 0.2);
+      this.setWorkletParam('windSuppress', windSuppress, now, 0.25);
+
+      // Layer 3: Sub-tick Poisson Foreground Surface Impacts (10-70+ discrete drops/s without 50ms clumping)
+      const targetRate =
+        rainVar === 'b'
+          ? 10 + rainI * 42
+          : rainVar === 'c'
+            ? 14 + rainI * 56
+            : 12 + rainI * 52;
+      const expectedInTick = targetRate * 0.05;
+      const wholeDrops = Math.floor(expectedInTick);
+      const fracDrop = Math.random() < expectedInTick - wholeDrops ? 1 : 0;
+      const count = Math.min(4, wholeDrops + fracDrop);
+      for (let d = 0; d < count; d++) {
+        this.spawnRainSurfaceImpact(now + Math.random() * 0.048, rainI, rainVar);
       }
+    } else {
+      this.setWorkletParam('rainBubbleRate', 0, now, 0.12);
+      this.setWorkletParam('rainBubbleGain', 0, now, 0.12);
     }
 
     // 4. Wave-coupled Gravel & Foam (A: Shingle Wash, B: Wet Sand Fizz, C: Cove Cobbles)
@@ -1035,38 +1349,175 @@ export class CoastalAudioEngine {
     }
   }
 
-  private spawnRaindropPlink(time: number, intensity: number, variant: LayerVariant): void {
-    if (!this.ctx || !this.rainNodes) return;
+  /**
+   * Layer 3 of the 6-Layer Hydro-Acoustic Ocean Wave Engine:
+   * Synthesizes plunging air-tube organ-pipe resonance (48-78Hz), falling-lip water slam (~100Hz),
+   * and Deane-Stokes cavity-collapse bubble plume burst (~300Hz) with +/-8 dB natural variation.
+   */
+  private spawnPlungingWaveCrash(
+    time: number,
+    wave: WaveEventState,
+    intensity: number,
+    variant: LayerVariant,
+  ): void {
+    if (!this.ctx || !this.wavesNodes || !this.brownBufferA || !this.pinkBufferA) return;
     const ctx = this.ctx;
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
+    const isSpilling = variant === 'b';
+    const powerVar = 0.52 + Math.random() * 0.85; // Natural +/-8 dB crash-to-crash variation
+    const strength = Math.min(1.25, wave.amplitude * (0.35 + intensity * 0.75) * powerVar);
+
     const panner = ctx.createStereoPanner();
+    panner.pan.setValueAtTime(wave.panStart, time);
+    panner.pan.linearRampToValueAtTime(wave.panEnd, time + 1.5 + Math.random() * 1.1);
+    panner.connect(this.wavesNodes.outGain);
 
-    const startFreq =
-      variant === 'c'
-        ? 680 + Math.random() * 1450 // Resonant stone/timber patter
-        : variant === 'b'
-          ? 2400 + Math.random() * 2600 // Tiny soft mist micro-drops
-          : 1550 + Math.random() * 3200; // Natural coastal droplets
+    // 1. Sub-bass Air-Tube Organ-Pipe Burst (48-78Hz resonance + <260Hz water mass thump)
+    const subSrc = ctx.createBufferSource();
+    subSrc.buffer = this.brownBufferA;
+    const subLp = ctx.createBiquadFilter();
+    subLp.type = 'lowpass';
+    subLp.frequency.value = 220 + intensity * 90;
+    subLp.Q.value = 0.6;
 
-    osc.type = variant === 'c' ? 'triangle' : 'sine';
-    osc.frequency.setValueAtTime(startFreq, time);
-    osc.frequency.exponentialRampToValueAtTime(startFreq * 0.52, time + 0.024);
+    const tubePeak = ctx.createBiquadFilter();
+    tubePeak.type = 'peaking';
+    tubePeak.frequency.value = 50 + Math.random() * 28; // Closed-end air-tube organ pipe (50-78 Hz)
+    tubePeak.Q.value = 1.9;
+    tubePeak.gain.value = isSpilling ? 3.5 : 7.5;
 
-    const ampScale = variant === 'b' ? 0.52 : variant === 'c' ? 1.35 : 1.0;
-    const amp = (0.012 + Math.random() * 0.024) * (1.15 - intensity * 0.42) * ampScale;
-    gain.gain.setValueAtTime(0.0001, time);
-    gain.gain.linearRampToValueAtTime(amp, time + 0.003);
-    gain.gain.exponentialRampToValueAtTime(0.0001, time + (variant === 'c' ? 0.036 : 0.026));
+    const lipPeak = ctx.createBiquadFilter();
+    lipPeak.type = 'peaking';
+    lipPeak.frequency.value = 96 + Math.random() * 20; // Falling-lip sea-surface impact (~100 Hz)
+    lipPeak.Q.value = 1.4;
+    lipPeak.gain.value = isSpilling ? 2.0 : 4.5;
 
-    panner.pan.value = (Math.random() - 0.5) * 1.4;
+    const subGain = ctx.createGain();
+    const subDur = (isSpilling ? 1.1 : 0.75) + Math.random() * 0.55;
+    const subPeakAmp = strength * (isSpilling ? 0.24 : 0.44);
+    subGain.gain.setValueAtTime(0.0001, time);
+    subGain.gain.linearRampToValueAtTime(subPeakAmp, time + (isSpilling ? 0.22 : 0.11));
+    subGain.gain.exponentialRampToValueAtTime(0.0001, time + subDur);
 
-    osc.connect(gain);
-    gain.connect(panner);
+    subSrc.connect(subLp);
+    subLp.connect(tubePeak);
+    tubePeak.connect(lipPeak);
+    lipPeak.connect(subGain);
+    subGain.connect(panner);
+    subSrc.start(time, Math.random() * 9, subDur + 0.08);
+
+    // 2. Deane-Stokes ~300 Hz Cavity-Collapse Bubble Plume Burst (appears right after impact)
+    const cavOnset = time + 0.08;
+    const cavSrc = ctx.createBufferSource();
+    cavSrc.buffer = this.pinkBufferA;
+    const cavBp = ctx.createBiquadFilter();
+    cavBp.type = 'bandpass';
+    cavBp.frequency.value = 265 + Math.random() * 85;
+    cavBp.Q.value = 0.88; // Low-Q broad bubble cloud roar, never whistly
+    const cavGain = ctx.createGain();
+    const cavDur = 0.95 + Math.random() * 0.85;
+    const cavPeakAmp = strength * (isSpilling ? 0.22 : 0.3);
+    cavGain.gain.setValueAtTime(0.0001, cavOnset);
+    cavGain.gain.linearRampToValueAtTime(cavPeakAmp, cavOnset + 0.16);
+    cavGain.gain.exponentialRampToValueAtTime(0.0001, cavOnset + cavDur);
+
+    cavSrc.connect(cavBp);
+    cavBp.connect(cavGain);
+    cavGain.connect(panner);
+    cavSrc.start(cavOnset, Math.random() * 7, cavDur + 0.08);
+  }
+
+  /**
+   * Layer 3 of the 4-Layer Physical Rain Engine:
+   * Surface-material-aware foreground droplet impacts (Water Puddles, Broadleaf Canopy, Farnell Wood Deck).
+   */
+  private spawnRainSurfaceImpact(time: number, intensity: number, variant: LayerVariant): void {
+    if (!this.ctx || !this.rainNodes || !this.whiteBuffer) return;
+    const ctx = this.ctx;
+    const pan = (Math.random() - 0.5) * 1.55;
+
+    // Variant C: Wood Deck & Shelter -> excite persistent Farnell 5-band wood modal resonator bank
+    if (variant === 'c') {
+      const src = ctx.createBufferSource();
+      src.buffer = this.whiteBuffer;
+      const tapGain = ctx.createGain();
+      const peak = (0.09 + Math.random() * 0.16) * (0.7 + intensity * 0.45);
+      tapGain.gain.setValueAtTime(0.0001, time);
+      tapGain.gain.linearRampToValueAtTime(peak, time + 0.0015);
+      tapGain.gain.exponentialRampToValueAtTime(0.0001, time + 0.007 + Math.random() * 0.006);
+
+      const panner = ctx.createStereoPanner();
+      panner.pan.value = pan;
+      src.connect(tapGain);
+      tapGain.connect(panner);
+      panner.connect(this.rainNodes.woodInput);
+      src.start(time, Math.random() * 6, 0.02);
+      return;
+    }
+
+    // Variant B: Broadleaf Canopy & Foliage -> crisp leaf flutter taps + coalesced heavy runoff drips
+    if (variant === 'b') {
+      const isHeavyDrip = Math.random() < 0.24;
+      const src = ctx.createBufferSource();
+      src.buffer = this.whiteBuffer;
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      const g = ctx.createGain();
+      const panner = ctx.createStereoPanner();
+      panner.pan.value = pan;
+
+      if (isHeavyDrip) {
+        // Coalesced heavy canopy runoff edge drop: duller 360-860Hz organic thud
+        bp.frequency.value = 360 + Math.random() * 500;
+        bp.Q.value = 3.2;
+        const dur = 0.032 + Math.random() * 0.025;
+        g.gain.setValueAtTime(0.0001, time);
+        g.gain.linearRampToValueAtTime(0.085 + Math.random() * 0.08, time + 0.003);
+        g.gain.exponentialRampToValueAtTime(0.0001, time + dur);
+        src.connect(bp);
+        bp.connect(g);
+        g.connect(panner);
+        panner.connect(this.rainNodes.outGain);
+        src.start(time, Math.random() * 6, dur + 0.01);
+      } else {
+        // Crisp leaf tap (2.2-6.8kHz)
+        bp.frequency.value = 2200 + Math.random() * 4600;
+        bp.Q.value = 2.4;
+        const dur = 0.012 + Math.random() * 0.014;
+        g.gain.setValueAtTime(0.0001, time);
+        g.gain.linearRampToValueAtTime((0.035 + Math.random() * 0.05) * (0.8 + intensity * 0.35), time + 0.002);
+        g.gain.exponentialRampToValueAtTime(0.0001, time + dur);
+        src.connect(bp);
+        bp.connect(g);
+        g.connect(panner);
+        panner.connect(this.rainNodes.outGain);
+        src.start(time, Math.random() * 6, dur + 0.01);
+      }
+      return;
+    }
+
+    // Variant A: Open Water & Puddles -> crisp resonant bandpass drop plink (1.3-4.8kHz, Q=7-16, 18-50ms)
+    const src = ctx.createBufferSource();
+    src.buffer = this.whiteBuffer;
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.value = 1350 + Math.random() * 3450;
+    bp.Q.value = 7 + Math.random() * 9;
+
+    const g = ctx.createGain();
+    const dur = 0.018 + Math.random() * 0.032;
+    const peak = (0.045 + Math.random() * 0.075) * (1.05 - intensity * 0.25);
+    g.gain.setValueAtTime(0.0001, time);
+    g.gain.linearRampToValueAtTime(peak, time + 0.002);
+    g.gain.exponentialRampToValueAtTime(0.0001, time + dur);
+
+    const panner = ctx.createStereoPanner();
+    panner.pan.value = pan;
+
+    src.connect(bp);
+    bp.connect(g);
+    g.connect(panner);
     panner.connect(this.rainNodes.outGain);
-
-    osc.start(time);
-    osc.stop(time + 0.042);
+    src.start(time, Math.random() * 6, dur + 0.01);
   }
 
   private spawnPebbleCluster(

@@ -14,29 +14,47 @@ export const LAYER_DESCRIPTORS: Record<SoundLayerId, LayerDescriptor> = {
   waves: {
     id: 'waves',
     name: 'Ocean Waves',
-    subtitle: 'Continuous multi-period surf swells, breaking crests, and undertow',
+    subtitle: '6-layer hydro-acoustic surf swells, plunging air-tube impact, and velvet foam swash',
     calmLabel: 'Lapping Cove',
     moderateLabel: 'Rolling Surf',
     stormyLabel: 'Atlantic Breakers',
     stormWeight: 1.0,
     variants: {
-      a: {label: 'Original Surf', character: 'The original continuous multi-period ocean swell and surf wash'},
-      b: {label: 'Flat-Foam Surf', character: 'Removes bandpass wind-whoosh; separates deep roll from foamy wash'},
-      c: {label: 'Crisp Swash', character: 'Quiet troughs between swells with bright sparkling shoreline swash'},
+      a: {
+        label: 'Hydro-Acoustic',
+        character: '6-layer plunging air-tube thump, lateral Hinze surf wall, velvet foam & bubbles',
+      },
+      b: {
+        label: 'Spilling Beach',
+        character: 'Gentle sandy-slope spilling breakers with lush phase-lagged velvet foam swash',
+      },
+      c: {
+        label: 'Original Surf',
+        character: 'Previous continuous flat-foam ocean swell kept for side-by-side comparison',
+      },
     },
   },
   rain: {
     id: 'rain',
     name: 'Coastal Rain',
-    subtitle: 'Stochastic raindrop scatter and shifting coastal showers',
+    subtitle: '4-layer sparse boiling patter, ISO air-absorbed sheet, and Minnaert puddle bubbles',
     calmLabel: 'Sea Mist',
     moderateLabel: 'Steady Shower',
     stormyLabel: 'Squall Downpour',
     stormWeight: 0.9,
     variants: {
-      a: {label: 'Natural Drops', character: 'Balanced coastal rainfall with crisp water droplets'},
-      b: {label: 'Velvet Mist', character: 'Soft fine sea-drizzle, extra gentle for sleep'},
-      c: {label: 'Deck Patter', character: 'Resonant raindrops pattering on wet stone and timber'},
+      a: {
+        label: 'Water & Puddles',
+        character: 'Sparse boiling rain, dipole drop clicks, and rising-pitch Minnaert puddle bubbles',
+      },
+      b: {
+        label: 'Canopy Foliage',
+        character: 'Crisp broadleaf rain patter paired with heavier coalesced runoff drips',
+      },
+      c: {
+        label: 'Wood Deck',
+        character: 'Farnell wood modal deck resonators beneath a warm ISO-muffled coastal shower',
+      },
     },
   },
   wind: {
