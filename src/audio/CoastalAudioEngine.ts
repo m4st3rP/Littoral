@@ -457,11 +457,11 @@ export class CoastalAudioEngine {
     this.masterHpf.Q.value = 0.707;
 
     this.compressor = ctx.createDynamicsCompressor();
-    this.compressor.threshold.value = -9;
-    this.compressor.knee.value = 18;
-    this.compressor.ratio.value = 3.5;
-    this.compressor.attack.value = 0.015;
-    this.compressor.release.value = 0.25;
+    this.compressor.threshold.value = -4;
+    this.compressor.knee.value = 12;
+    this.compressor.ratio.value = 2.2;
+    this.compressor.attack.value = 0.02;
+    this.compressor.release.value = 0.18;
 
     this.fadeGain = ctx.createGain();
     this.fadeGain.gain.value = this.fadeMultiplier;
@@ -914,7 +914,7 @@ export class CoastalAudioEngine {
 
       if (v === 'b') {
         // Canopy Foliage: high diffuse leaf-patter bed + coalesced heavy edge drips
-        this.rainNodes.sheetHp.frequency.setTargetAtTime(3200 - ri * 1700, now, tau);
+        this.rainNodes.sheetHp.frequency.setTargetAtTime(2400 - ri * 1200, now, tau);
         this.rainNodes.sheetIsoLp.frequency.setTargetAtTime(6400 - ri * 900, now, tau);
         this.rainNodes.boilingHp.frequency.setTargetAtTime(1650 - ri * 450, now, tau);
         this.rainNodes.boilingLp.frequency.setTargetAtTime(7200, now, tau);
@@ -922,16 +922,16 @@ export class CoastalAudioEngine {
         this.rainNodes.woodOutGain.gain.setTargetAtTime(0.0001, now, tau);
       } else if (v === 'c') {
         // Wood Deck & Shelter: Farnell wood modal bank + warm ISO-muffled outdoor rain sheet
-        this.rainNodes.sheetHp.frequency.setTargetAtTime(1600 - ri * 850, now, tau);
-        this.rainNodes.sheetIsoLp.frequency.setTargetAtTime(3400 - ri * 800, now, tau);
+        this.rainNodes.sheetHp.frequency.setTargetAtTime(1350 - ri * 650, now, tau);
+        this.rainNodes.sheetIsoLp.frequency.setTargetAtTime(3600 - ri * 800, now, tau);
         this.rainNodes.boilingHp.frequency.setTargetAtTime(820, now, tau);
         this.rainNodes.boilingLp.frequency.setTargetAtTime(4800, now, tau);
         this.rainNodes.bubbleGain.gain.setTargetAtTime(0.14 + ri * 0.08, now, tau);
         this.rainNodes.woodOutGain.gain.setTargetAtTime(1.15 + ri * 0.35, now, tau);
       } else {
         // Open Water & Puddles (A): ISO air-absorbed sheet + Hansen sparse boiling + Minnaert puddle bubbles
-        this.rainNodes.sheetHp.frequency.setTargetAtTime(3800 - ri * 2850, now, tau);
-        this.rainNodes.sheetIsoLp.frequency.setTargetAtTime(6500 - ri * 1700, now, tau);
+        this.rainNodes.sheetHp.frequency.setTargetAtTime(2600 - ri * 1750, now, tau);
+        this.rainNodes.sheetIsoLp.frequency.setTargetAtTime(6500 - ri * 1600, now, tau);
         this.rainNodes.boilingHp.frequency.setTargetAtTime(1100 - ri * 300, now, tau);
         this.rainNodes.boilingLp.frequency.setTargetAtTime(8200 - ri * 1400, now, tau);
         this.rainNodes.bubbleGain.gain.setTargetAtTime(0.55 + ri * 0.25, now, tau);
@@ -1243,43 +1243,43 @@ export class CoastalAudioEngine {
 
     if (this.rainNodes && rainCfg.enabled && rainCfg.level > 0) {
       const squallMod =
-        0.78 + 0.22 * (0.5 + 0.3 * Math.sin(t * 0.173) + 0.2 * Math.sin(t * 0.419 + 2.1));
-      const gustCoupling = 1 + this.telemetry.gustEnergy * rainI * 0.28;
+        0.84 + 0.16 * (0.5 + 0.3 * Math.sin(t * 0.173) + 0.2 * Math.sin(t * 0.419 + 2.1));
+      const gustCoupling = 1 + this.telemetry.gustEnergy * rainI * 0.24;
 
-      // Layer 1: Far-field diffuse sheet (grows smoothly with rainfall rate, never windy)
-      const sheetScale = rainVar === 'c' ? 0.65 : rainVar === 'b' ? 0.88 : 1.0;
-      const sheetLevel = (0.08 + Math.pow(rainI, 1.15) * 0.52) * squallMod * gustCoupling * sheetScale;
+      // Layer 1: Continuous far-field diffuse sheet (always steady, never drops out at low intensity)
+      const sheetScale = rainVar === 'c' ? 0.7 : rainVar === 'b' ? 0.92 : 1.0;
+      const sheetLevel = (0.18 + Math.pow(rainI, 1.05) * 0.54) * squallMod * gustCoupling * sheetScale;
       this.rainNodes.sheetGain.gain.setTargetAtTime(sheetLevel, now, 0.22);
 
       // Layer 2: Mid-field Hansen Sparse Grit "Boiling" Anti-Wind Bridge
-      const boilScale = rainVar === 'b' ? 1.15 : rainVar === 'c' ? 0.62 : 1.0;
-      const boilLevel = (0.14 + Math.pow(rainI, 0.95) * 0.48) * squallMod * boilScale;
+      const boilScale = rainVar === 'b' ? 1.12 : rainVar === 'c' ? 0.65 : 1.0;
+      const boilLevel = (0.16 + Math.pow(rainI, 0.95) * 0.46) * squallMod * boilScale;
       this.rainNodes.boilingGain.gain.setTargetAtTime(boilLevel, now, 0.18);
-      this.setWorkletParam('rainSparseRate', 95 + Math.pow(rainI, 1.15) * 680, now, 0.18);
-      this.setWorkletParam('rainGrit', 0.5 + rainI * 0.14, now, 0.2);
+      this.setWorkletParam('rainSparseRate', 130 + Math.pow(rainI, 1.15) * 640, now, 0.18);
+      this.setWorkletParam('rainGrit', 0.52 + rainI * 0.12, now, 0.2);
 
       // Layer 4: Off-thread van den Doel Minnaert Puddle Bubbles + Dipole Clicks
-      const bubRateScale = rainVar === 'a' ? 1.0 : rainVar === 'b' ? 0.45 : 0.32;
-      const bubRate = (12 + Math.pow(rainI, 1.1) * 76) * bubRateScale;
-      const bubGain = (0.48 + rainI * 0.58) * (rainVar === 'a' ? 1.0 : 0.72);
+      const bubRateScale = rainVar === 'a' ? 1.0 : rainVar === 'b' ? 0.48 : 0.35;
+      const bubRate = (14 + Math.pow(rainI, 1.1) * 72) * bubRateScale;
+      const bubGain = (0.48 + rainI * 0.54) * (rainVar === 'a' ? 1.0 : 0.72);
       this.setWorkletParam('rainBubbleRate', bubRate, now, 0.16);
       this.setWorkletParam('rainBubbleGain', bubGain, now, 0.16);
       this.setWorkletParam('rainIntensity', rainI, now, 0.2);
       this.setWorkletParam('windSuppress', windSuppress, now, 0.25);
 
-      // Layer 3: Sub-tick Poisson Foreground Surface Impacts (10-70+ discrete drops/s without 50ms clumping)
+      // Layer 3: Controlled foreground surface impacts (clean node budget, zero graph overload)
       const targetRate =
         rainVar === 'b'
-          ? 10 + rainI * 42
+          ? 7 + rainI * 18
           : rainVar === 'c'
-            ? 14 + rainI * 56
-            : 12 + rainI * 52;
+            ? 9 + rainI * 24
+            : 7 + rainI * 20;
       const expectedInTick = targetRate * 0.05;
       const wholeDrops = Math.floor(expectedInTick);
       const fracDrop = Math.random() < expectedInTick - wholeDrops ? 1 : 0;
-      const count = Math.min(4, wholeDrops + fracDrop);
+      const count = Math.min(2, wholeDrops + fracDrop);
       for (let d = 0; d < count; d++) {
-        this.spawnRainSurfaceImpact(now + Math.random() * 0.048, rainI, rainVar);
+        this.spawnRainSurfaceImpact(now + Math.random() * 0.046, rainI, rainVar);
       }
     } else {
       this.setWorkletParam('rainBubbleRate', 0, now, 0.12);
@@ -1382,18 +1382,18 @@ export class CoastalAudioEngine {
     const tubePeak = ctx.createBiquadFilter();
     tubePeak.type = 'peaking';
     tubePeak.frequency.value = 50 + Math.random() * 28; // Closed-end air-tube organ pipe (50-78 Hz)
-    tubePeak.Q.value = 1.9;
-    tubePeak.gain.value = isSpilling ? 3.5 : 7.5;
+    tubePeak.Q.value = 1.8;
+    tubePeak.gain.value = isSpilling ? 3.0 : 5.5;
 
     const lipPeak = ctx.createBiquadFilter();
     lipPeak.type = 'peaking';
     lipPeak.frequency.value = 96 + Math.random() * 20; // Falling-lip sea-surface impact (~100 Hz)
     lipPeak.Q.value = 1.4;
-    lipPeak.gain.value = isSpilling ? 2.0 : 4.5;
+    lipPeak.gain.value = isSpilling ? 1.8 : 3.5;
 
     const subGain = ctx.createGain();
     const subDur = (isSpilling ? 1.1 : 0.75) + Math.random() * 0.55;
-    const subPeakAmp = strength * (isSpilling ? 0.24 : 0.44);
+    const subPeakAmp = strength * (isSpilling ? 0.2 : 0.34);
     subGain.gain.setValueAtTime(0.0001, time);
     subGain.gain.linearRampToValueAtTime(subPeakAmp, time + (isSpilling ? 0.22 : 0.11));
     subGain.gain.exponentialRampToValueAtTime(0.0001, time + subDur);
@@ -1403,6 +1403,13 @@ export class CoastalAudioEngine {
     tubePeak.connect(lipPeak);
     lipPeak.connect(subGain);
     subGain.connect(panner);
+    subSrc.onended = () => {
+      subSrc.disconnect();
+      subLp.disconnect();
+      tubePeak.disconnect();
+      lipPeak.disconnect();
+      subGain.disconnect();
+    };
     subSrc.start(time, Math.random() * 9, subDur + 0.08);
 
     // 2. Deane-Stokes ~300 Hz Cavity-Collapse Bubble Plume Burst (appears right after impact)
@@ -1415,7 +1422,7 @@ export class CoastalAudioEngine {
     cavBp.Q.value = 0.88; // Low-Q broad bubble cloud roar, never whistly
     const cavGain = ctx.createGain();
     const cavDur = 0.95 + Math.random() * 0.85;
-    const cavPeakAmp = strength * (isSpilling ? 0.22 : 0.3);
+    const cavPeakAmp = strength * (isSpilling ? 0.19 : 0.25);
     cavGain.gain.setValueAtTime(0.0001, cavOnset);
     cavGain.gain.linearRampToValueAtTime(cavPeakAmp, cavOnset + 0.16);
     cavGain.gain.exponentialRampToValueAtTime(0.0001, cavOnset + cavDur);
@@ -1423,6 +1430,12 @@ export class CoastalAudioEngine {
     cavSrc.connect(cavBp);
     cavBp.connect(cavGain);
     cavGain.connect(panner);
+    cavSrc.onended = () => {
+      cavSrc.disconnect();
+      cavBp.disconnect();
+      cavGain.disconnect();
+      panner.disconnect();
+    };
     cavSrc.start(cavOnset, Math.random() * 7, cavDur + 0.08);
   }
 
@@ -1450,6 +1463,11 @@ export class CoastalAudioEngine {
       src.connect(tapGain);
       tapGain.connect(panner);
       panner.connect(this.rainNodes.woodInput);
+      src.onended = () => {
+        src.disconnect();
+        tapGain.disconnect();
+        panner.disconnect();
+      };
       src.start(time, Math.random() * 6, 0.02);
       return;
     }
@@ -1464,6 +1482,13 @@ export class CoastalAudioEngine {
       const g = ctx.createGain();
       const panner = ctx.createStereoPanner();
       panner.pan.value = pan;
+
+      src.onended = () => {
+        src.disconnect();
+        bp.disconnect();
+        g.disconnect();
+        panner.disconnect();
+      };
 
       if (isHeavyDrip) {
         // Coalesced heavy canopy runoff edge drop: duller 360-860Hz organic thud
@@ -1517,6 +1542,12 @@ export class CoastalAudioEngine {
     bp.connect(g);
     g.connect(panner);
     panner.connect(this.rainNodes.outGain);
+    src.onended = () => {
+      src.disconnect();
+      bp.disconnect();
+      g.disconnect();
+      panner.disconnect();
+    };
     src.start(time, Math.random() * 6, dur + 0.01);
   }
 

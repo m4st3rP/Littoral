@@ -73,8 +73,8 @@ class LittoralLiquidProcessor extends AudioWorkletProcessor {
     this.wGainL = new Float32Array(this.wavePoolSize);
     this.wGainR = new Float32Array(this.wavePoolSize);
 
-    // Output 4: Rain Puddle Minnaert Bubble + Dipole Click Pool (28 voices)
-    this.rainPoolSize = 28;
+    // Output 4: Rain Puddle Minnaert Bubble + Dipole Click Pool (48 voices so heavy rain never saturates)
+    this.rainPoolSize = 48;
     this.rActive = new Uint8Array(this.rainPoolSize);
     this.rPhase = new Float64Array(this.rainPoolSize);
     this.rF0 = new Float32Array(this.rainPoolSize);
@@ -131,7 +131,7 @@ class LittoralLiquidProcessor extends AudioWorkletProcessor {
   }
 
   pickFreeVoice(activeArr, envArr, size) {
-    let quietIdx = -1;
+    let quietIdx = 0;
     let minEnv = 999;
     for (let i = 0; i < size; i++) {
       if (!activeArr[i]) return i;
@@ -140,13 +140,12 @@ class LittoralLiquidProcessor extends AudioWorkletProcessor {
         quietIdx = i;
       }
     }
-    // Only steal if the quietest voice has decayed nearly to silence (prevents click discontinuities)
-    return minEnv < 0.015 ? quietIdx : -1;
+    // Reuse the quietest voice cleanly (paired with smooth onset ramp so it never stalls or clicks)
+    return quietIdx;
   }
 
   spawnWaveBubble(dt) {
     const idx = this.pickFreeVoice(this.wActive, this.wEnv, this.wavePoolSize);
-    if (idx < 0) return;
 
     // Warm submerged surf bubbles (r = 1.1mm..5.5mm -> 545Hz..2720Hz, zero high-pitched clicks)
     const rMin = 0.0011;
@@ -176,7 +175,6 @@ class LittoralLiquidProcessor extends AudioWorkletProcessor {
 
   spawnRainBubble(dt, rainIntensity, windSuppress) {
     const idx = this.pickFreeVoice(this.rActive, this.rEnv, this.rainPoolSize);
-    if (idx < 0) return;
 
     // Marshall-Palmer drop-size shift + physical wind suppression of fragile high-frequency bubbles
     const gamma = 5.4 - rainIntensity * 1.65 - windSuppress * 0.8;
@@ -379,8 +377,9 @@ class LittoralLiquidProcessor extends AudioWorkletProcessor {
           const fInst = f0 * Math.min(1.4142, 1.0 + this.rXi[v] * this.rD[v] * t);
           this.rPhase[v] += twoPiDt * fInst;
           this.rT[v] = t + dt;
+          const attack = t < 0.0012 ? t / 0.0012 : 1.0;
           const env = this.rEnv[v];
-          let s = Math.sin(this.rPhase[v]) * env;
+          let s = Math.sin(this.rPhase[v]) * env * attack;
 
           const cEnv = this.rClickEnv[v];
           if (cEnv > 0.0005) {
