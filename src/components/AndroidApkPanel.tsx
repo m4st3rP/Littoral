@@ -1,4 +1,4 @@
-import React, {useEffect, useState} from 'react';
+import React, {useEffect, useRef, useState} from 'react';
 import {Check, Copy, Smartphone} from 'lucide-react';
 import {PWAInstallButton} from './PWAInstallButton';
 
@@ -8,6 +8,7 @@ export const AndroidApkPanel: React.FC = () => {
   const [workflow, setWorkflow] = useState<ApkWorkflow>('twa');
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [swReady, setSwReady] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     if ('serviceWorker' in navigator) {
@@ -16,12 +17,20 @@ export const AndroidApkPanel: React.FC = () => {
         .then((regs) => setSwReady(regs.length > 0))
         .catch(() => setSwReady(false));
     }
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
   }, []);
 
-  const currentOrigin = typeof window !== 'undefined' ? window.location.origin : 'https://your-domain.app';
+  const currentOrigin =
+    typeof window !== 'undefined' ? window.location.origin : 'https://your-domain.app';
+  const baseUrl = import.meta.env.BASE_URL || '/';
+  const normalizedBase = baseUrl.endsWith('/') ? baseUrl : `${baseUrl}/`;
 
   const twaCommand = `npm i -g @bubblewrap/cli
-bubblewrap init --manifest="${currentOrigin}/manifest.webmanifest"
+bubblewrap init --manifest="${currentOrigin}${normalizedBase}manifest.webmanifest"
 bubblewrap build`;
 
   const capacitorCommand = `npm install @capacitor/core @capacitor/cli @capacitor/android
@@ -35,7 +44,13 @@ cd android && ./gradlew assembleRelease`;
     try {
       await navigator.clipboard.writeText(text);
       setCopiedId(id);
-      window.setTimeout(() => setCopiedId(null), 1800);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        copyTimerRef.current = null;
+        setCopiedId(null);
+      }, 1800);
     } catch {
       // Clipboard blocked in restricted iframe
     }

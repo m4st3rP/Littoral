@@ -1,0 +1,1262 @@
+import {LayerVariant} from '../types/soundscape';
+import {AudioBufferBank} from './buffers';
+
+export interface WaveEventState {
+  startTime: number;
+  duration: number;
+  peakRatio: number;
+  amplitude: number;
+  panStart: number;
+  panEnd: number;
+  plunged: boolean;
+}
+
+export interface ThunderSpawnResult {
+  flashStrength: number;
+  start: number;
+  distKm: number;
+}
+
+export interface FoghornSpawnResult {
+  dur: number;
+}
+
+/**
+ * Layer 3 of the 6-Layer Hydro-Acoustic Ocean Wave Engine:
+ * Synthesizes plunging air-tube organ-pipe resonance (48-78Hz), falling-lip water slam (~100Hz),
+ * and Deane-Stokes cavity-collapse bubble plume burst (~300Hz) with +/-8 dB natural variation.
+ */
+export function spawnPlungingWaveCrash(
+  ctx: AudioContext,
+  buffers: AudioBufferBank,
+  destination: AudioNode,
+  time: number,
+  wave: WaveEventState,
+  intensity: number,
+  variant: LayerVariant,
+): void {
+  const isSpilling = variant === 'b';
+  const powerVar = 0.52 + Math.random() * 0.85; // Natural +/-8 dB crash-to-crash variation
+  const strength = Math.min(1.25, wave.amplitude * (0.35 + intensity * 0.75) * powerVar);
+
+  const panner = ctx.createStereoPanner();
+  panner.pan.setValueAtTime(wave.panStart, time);
+  panner.pan.linearRampToValueAtTime(wave.panEnd, time + 1.5 + Math.random() * 1.1);
+  panner.connect(destination);
+
+  let pending = 2;
+  const releasePanner = () => {
+    pending--;
+    if (pending <= 0) {
+      panner.disconnect();
+    }
+  };
+
+  // 1. Sub-bass Air-Tube Organ-Pipe Burst (48-78Hz resonance + <260Hz water mass thump)
+  const subSrc = ctx.createBufferSource();
+  subSrc.buffer = buffers.brownA;
+  const subLp = ctx.createBiquadFilter();
+  subLp.type = 'lowpass';
+  subLp.frequency.value = 220 + intensity * 90;
+  subLp.Q.value = 0.6;
+
+  const tubePeak = ctx.createBiquadFilter();
+  tubePeak.type = 'peaking';
+  tubePeak.frequency.value = 50 + Math.random() * 28; // Closed-end air-tube organ pipe (50-78 Hz)
+  tubePeak.Q.value = 1.8;
+  tubePeak.gain.value = isSpilling ? 3.0 : 5.5;
+
+  const lipPeak = ctx.createBiquadFilter();
+  lipPeak.type = 'peaking';
+  lipPeak.frequency.value = 96 + Math.random() * 20; // Falling-lip sea-surface impact (~100 Hz)
+  lipPeak.Q.value = 1.4;
+  lipPeak.gain.value = isSpilling ? 1.8 : 3.5;
+
+  const subGain = ctx.createGain();
+  const subDur = (isSpilling ? 1.1 : 0.75) + Math.random() * 0.55;
+  const subPeakAmp = strength * (isSpilling ? 0.2 : 0.34);
+  subGain.gain.setValueAtTime(0.0001, time);
+  subGain.gain.linearRampToValueAtTime(subPeakAmp, time + (isSpilling ? 0.22 : 0.11));
+  subGain.gain.exponentialRampToValueAtTime(0.0001, time + subDur);
+
+  subSrc.connect(subLp);
+  subLp.connect(tubePeak);
+  tubePeak.connect(lipPeak);
+  lipPeak.connect(subGain);
+  subGain.connect(panner);
+  subSrc.onended = () => {
+    subSrc.disconnect();
+    subLp.disconnect();
+    tubePeak.disconnect();
+    lipPeak.disconnect();
+    subGain.disconnect();
+    releasePanner();
+  };
+  subSrc.start(time, Math.random() * 9, subDur + 0.08);
+
+  // 2. Deane-Stokes ~300 Hz Cavity-Collapse Bubble Plume Burst (appears right after impact)
+  const cavOnset = time + 0.08;
+  const cavSrc = ctx.createBufferSource();
+  cavSrc.buffer = buffers.pinkA;
+  const cavBp = ctx.createBiquadFilter();
+  cavBp.type = 'bandpass';
+  cavBp.frequency.value = 265 + Math.random() * 85;
+  cavBp.Q.value = 0.88; // Low-Q broad bubble cloud roar, never whistly
+  const cavGain = ctx.createGain();
+  const cavDur = 0.95 + Math.random() * 0.85;
+  const cavPeakAmp = strength * (isSpilling ? 0.19 : 0.25);
+  cavGain.gain.setValueAtTime(0.0001, cavOnset);
+  cavGain.gain.linearRampToValueAtTime(cavPeakAmp, cavOnset + 0.16);
+  cavGain.gain.exponentialRampToValueAtTime(0.0001, cavOnset + cavDur);
+
+  cavSrc.connect(cavBp);
+  cavBp.connect(cavGain);
+  cavGain.connect(panner);
+  cavSrc.onended = () => {
+    cavSrc.disconnect();
+    cavBp.disconnect();
+    cavGain.disconnect();
+    releasePanner();
+  };
+  cavSrc.start(cavOnset, Math.random() * 7, cavDur + 0.08);
+}
+
+/**
+ * Layer 3 of the Physical Rain Engine:
+ * Surface-material-aware foreground droplet impacts (Open Shower, Broadleaf Canopy, Farnell Wood Deck).
+ */
+export function spawnRainSurfaceImpact(
+  ctx: AudioContext,
+  buffers: AudioBufferBank,
+  rainOutGain: AudioNode,
+  woodInput: AudioNode,
+  time: number,
+  intensity: number,
+  variant: LayerVariant,
+): void {
+  const pan = (Math.random() - 0.5) * 1.55;
+
+  // Variant C: Wood Deck & Shelter -> excite persistent Farnell 5-band wood modal resonator bank
+  if (variant === 'c') {
+    const src = ctx.createBufferSource();
+    src.buffer = buffers.white;
+    const tapGain = ctx.createGain();
+    const peak = (0.09 + Math.random() * 0.16) * (0.7 + intensity * 0.45);
+    tapGain.gain.setValueAtTime(0.0001, time);
+    tapGain.gain.linearRampToValueAtTime(peak, time + 0.0015);
+    tapGain.gain.exponentialRampToValueAtTime(0.0001, time + 0.007 + Math.random() * 0.006);
+
+    const panner = ctx.createStereoPanner();
+    panner.pan.value = pan;
+    src.connect(tapGain);
+    tapGain.connect(panner);
+    panner.connect(woodInput);
+    src.onended = () => {
+      src.disconnect();
+      tapGain.disconnect();
+      panner.disconnect();
+    };
+    src.start(time, Math.random() * 6, 0.02);
+    return;
+  }
+
+  // Variant B: Broadleaf Canopy & Foliage -> crisp leaf flutter taps + coalesced heavy runoff drips
+  if (variant === 'b') {
+    const isHeavyDrip = Math.random() < 0.24;
+    const src = ctx.createBufferSource();
+    src.buffer = buffers.white;
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    const g = ctx.createGain();
+    const panner = ctx.createStereoPanner();
+    panner.pan.value = pan;
+
+    src.onended = () => {
+      src.disconnect();
+      bp.disconnect();
+      g.disconnect();
+      panner.disconnect();
+    };
+
+    if (isHeavyDrip) {
+      bp.frequency.value = 360 + Math.random() * 500;
+      bp.Q.value = 3.2;
+      const dur = 0.032 + Math.random() * 0.025;
+      g.gain.setValueAtTime(0.0001, time);
+      g.gain.linearRampToValueAtTime(0.085 + Math.random() * 0.08, time + 0.003);
+      g.gain.exponentialRampToValueAtTime(0.0001, time + dur);
+      src.connect(bp);
+      bp.connect(g);
+      g.connect(panner);
+      panner.connect(rainOutGain);
+      src.start(time, Math.random() * 6, dur + 0.01);
+    } else {
+      bp.frequency.value = 2200 + Math.random() * 4600;
+      bp.Q.value = 2.4;
+      const dur = 0.012 + Math.random() * 0.014;
+      g.gain.setValueAtTime(0.0001, time);
+      g.gain.linearRampToValueAtTime(
+        (0.035 + Math.random() * 0.05) * (0.8 + intensity * 0.35),
+        time + 0.002,
+      );
+      g.gain.exponentialRampToValueAtTime(0.0001, time + dur);
+      src.connect(bp);
+      bp.connect(g);
+      g.connect(panner);
+      panner.connect(rainOutGain);
+      src.start(time, Math.random() * 6, dur + 0.01);
+    }
+    return;
+  }
+
+  // Variant A: Open Shower -> neutral coastal rainfall patter over wet ground/stone
+  const src = ctx.createBufferSource();
+  src.buffer = buffers.white;
+  const bp = ctx.createBiquadFilter();
+  bp.type = 'bandpass';
+  bp.frequency.value = 1850 + Math.random() * 3400;
+  bp.Q.value = 1.6 + Math.random() * 1.3;
+
+  const g = ctx.createGain();
+  const dur = 0.01 + Math.random() * 0.016;
+  const peak = (0.032 + Math.random() * 0.048) * (0.95 - intensity * 0.15);
+  g.gain.setValueAtTime(0.0001, time);
+  g.gain.linearRampToValueAtTime(peak, time + 0.0018);
+  g.gain.exponentialRampToValueAtTime(0.0001, time + dur);
+
+  const panner = ctx.createStereoPanner();
+  panner.pan.value = pan;
+
+  src.connect(bp);
+  bp.connect(g);
+  g.connect(panner);
+  panner.connect(rainOutGain);
+  src.onended = () => {
+    src.disconnect();
+    bp.disconnect();
+    g.disconnect();
+    panner.disconnect();
+  };
+  src.start(time, Math.random() * 6, dur + 0.01);
+}
+
+/**
+ * Dedicated Foreground Rain Puddle Droplet Synthesizer:
+ * - Variant A (Tide Pool): crisp resonant standing-water bandpass plinks
+ * - Variant B (Deep Puddles): hollow rising-pitch Minnaert water blops
+ * - Variant C (Eaves & Drips): prominent heavy hanging drops splashing into shallow water
+ */
+export function spawnPuddleDrop(
+  ctx: AudioContext,
+  buffers: AudioBufferBank,
+  destination: AudioNode,
+  time: number,
+  intensity: number,
+  variant: LayerVariant,
+): void {
+  const pan = (Math.random() - 0.5) * 1.6;
+
+  if (variant === 'b' || variant === 'c') {
+    const isEaves = variant === 'c';
+    const panner = ctx.createStereoPanner();
+    panner.pan.value = pan;
+    panner.connect(destination);
+
+    let pending = isEaves ? 2 : 1;
+    const releasePanner = () => {
+      pending--;
+      if (pending <= 0) {
+        panner.disconnect();
+      }
+    };
+
+    // Rising-pitch Minnaert cavity blop oscillator
+    const osc = ctx.createOscillator();
+    osc.type = 'sine';
+    const fStart = isEaves ? 760 + Math.random() * 1150 : 440 + Math.random() * 680;
+    const dur = isEaves ? 0.036 + Math.random() * 0.038 : 0.028 + Math.random() * 0.036;
+    const riseRatio = isEaves ? 1.32 + Math.random() * 0.12 : 1.2 + Math.random() * 0.14;
+    osc.frequency.setValueAtTime(fStart, time);
+    osc.frequency.exponentialRampToValueAtTime(fStart * riseRatio, time + dur);
+
+    const g = ctx.createGain();
+    const peak =
+      (isEaves ? 0.075 + Math.random() * 0.095 : 0.052 + Math.random() * 0.068) *
+      (1.05 - intensity * 0.18);
+    g.gain.setValueAtTime(0.0001, time);
+    g.gain.linearRampToValueAtTime(peak, time + 0.0025);
+    g.gain.exponentialRampToValueAtTime(0.0001, time + dur);
+
+    osc.connect(g);
+    g.connect(panner);
+    osc.onended = () => {
+      osc.disconnect();
+      g.disconnect();
+      releasePanner();
+    };
+    osc.start(time);
+    osc.stop(time + dur + 0.006);
+
+    // Crisp dipole surface snap right at drop entry for Eaves & Drips
+    if (isEaves) {
+      const clickSrc = ctx.createBufferSource();
+      clickSrc.buffer = buffers.white;
+      const clickBp = ctx.createBiquadFilter();
+      clickBp.type = 'bandpass';
+      clickBp.frequency.value = 2200 + Math.random() * 2600;
+      clickBp.Q.value = 3.2;
+      const clickG = ctx.createGain();
+      clickG.gain.setValueAtTime(0.0001, time);
+      clickG.gain.linearRampToValueAtTime(peak * 0.85, time + 0.0012);
+      clickG.gain.exponentialRampToValueAtTime(0.0001, time + 0.011);
+
+      clickSrc.connect(clickBp);
+      clickBp.connect(clickG);
+      clickG.connect(panner);
+      clickSrc.onended = () => {
+        clickSrc.disconnect();
+        clickBp.disconnect();
+        clickG.disconnect();
+        releasePanner();
+      };
+      clickSrc.start(time, Math.random() * 6, 0.018);
+    }
+    return;
+  }
+
+  // Variant A (Tide Pool): crisp resonant water-on-water plink (1.3-4.6kHz, Q=7-16, 18-50ms)
+  const src = ctx.createBufferSource();
+  src.buffer = buffers.white;
+  const bp = ctx.createBiquadFilter();
+  bp.type = 'bandpass';
+  bp.frequency.value = 1350 + Math.random() * 3300;
+  bp.Q.value = 7 + Math.random() * 9;
+
+  const g = ctx.createGain();
+  const dur = 0.018 + Math.random() * 0.032;
+  const peak = (0.048 + Math.random() * 0.075) * (1.05 - intensity * 0.22);
+  g.gain.setValueAtTime(0.0001, time);
+  g.gain.linearRampToValueAtTime(peak, time + 0.002);
+  g.gain.exponentialRampToValueAtTime(0.0001, time + dur);
+
+  const panner = ctx.createStereoPanner();
+  panner.pan.value = pan;
+
+  src.connect(bp);
+  bp.connect(g);
+  g.connect(panner);
+  panner.connect(destination);
+  src.onended = () => {
+    src.disconnect();
+    bp.disconnect();
+    g.disconnect();
+    panner.disconnect();
+  };
+  src.start(time, Math.random() * 6, dur + 0.01);
+}
+
+/** Fallback pebble click cluster when the coastal actors AudioWorklet is unavailable. */
+export function spawnPebbleCluster(
+  ctx: AudioContext,
+  buffers: AudioBufferBank,
+  destination: AudioNode,
+  time: number,
+  intensity: number,
+  drive: number,
+  variant: LayerVariant,
+): void {
+  const count =
+    variant === 'c'
+      ? 2 + Math.floor(Math.random() * (2 + intensity * 3))
+      : 2 + Math.floor(Math.random() * (3 + intensity * 4));
+
+  for (let i = 0; i < count; i++) {
+    const onset = time + Math.random() * 0.16;
+    const src = ctx.createBufferSource();
+    src.buffer = buffers.white;
+
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    if (variant === 'c') {
+      filter.frequency.value = (420 + Math.random() * 780) * (1.12 - intensity * 0.28);
+      filter.Q.value = 4.6 + Math.random() * 3.2;
+    } else if (variant === 'b') {
+      filter.frequency.value = (680 + Math.random() * 1250) * (1.15 - intensity * 0.32);
+      filter.Q.value = 5.0 + Math.random() * 3.8;
+    } else {
+      filter.frequency.value = (920 + Math.random() * 1700) * (1.15 - intensity * 0.35);
+      filter.Q.value = 3.6 + Math.random() * 3.4;
+    }
+
+    const gain = ctx.createGain();
+    const dur =
+      (variant === 'c' ? 0.028 : variant === 'b' ? 0.022 : 0.016) + Math.random() * 0.032;
+    const peak = (0.045 + Math.random() * 0.095) * drive * (0.58 + intensity * 0.72);
+    gain.gain.setValueAtTime(0.0001, onset);
+    gain.gain.linearRampToValueAtTime(peak, onset + 0.0035);
+    gain.gain.exponentialRampToValueAtTime(0.0001, onset + dur);
+
+    const pan = ctx.createStereoPanner();
+    pan.pan.value = (Math.random() - 0.5) * 1.1;
+
+    src.connect(filter);
+    filter.connect(gain);
+    gain.connect(pan);
+    pan.connect(destination);
+    src.onended = () => {
+      src.disconnect();
+      filter.disconnect();
+      gain.disconnect();
+      pan.disconnect();
+    };
+
+    src.start(onset, Math.random() * (buffers.white.duration - 0.1), dur + 0.01);
+  }
+}
+
+/**
+ * 4-Stage Physically Grounded Coastal Thunder Synthesizer
+ * (Fineberg, Walters & Reiss AES 2022 + A. A. Few 1969 weak-shock N-wave broadening
+ * + 3D tortuous channel polyline + coastal marine temperature-inversion ducting).
+ */
+export function spawnThunderEvent(
+  ctx: AudioContext,
+  buffers: AudioBufferBank,
+  destination: AudioNode,
+  time: number,
+  intensity: number,
+  variant: LayerVariant,
+): ThunderSpawnResult {
+  const distKm =
+    variant === 'b'
+      ? Math.max(0.22, 1.35 - intensity * 0.98 + (Math.random() - 0.5) * 0.25)
+      : variant === 'c'
+        ? 5.2 + (1 - intensity) * 6.2 + Math.random() * 2.5
+        : Math.max(0.45, 3.6 - intensity * 2.75 + (Math.random() - 0.5) * 0.7);
+
+  const flashStrength = Math.min(
+    1,
+    (variant === 'c' ? 0.22 : variant === 'b' ? 0.52 : 0.36) +
+      intensity * 0.52 * Math.max(0.35, 1.1 - distKm * 0.07),
+  );
+
+  const arrivalDelay = variant === 'b' ? 0.08 : Math.min(1.45, 0.14 + distKm * 0.14);
+  const start = time + arrivalDelay;
+  const basePan = (Math.random() - 0.5) * (distKm > 4 ? 0.75 : 1.15);
+
+  const isoCrackLp = Math.max(220, Math.min(6200, 5600 * Math.exp(-distKm * 0.52)));
+
+  // --- STAGE 1: Pre-Strike Electrical Leader Crackle (< 0.85 km) & Multi-Stroke Claps ---
+  if (distKm < 0.85 && variant !== 'c') {
+    const prePanner = ctx.createStereoPanner();
+    prePanner.pan.value = basePan;
+    prePanner.connect(destination);
+
+    const crackles = 3 + Math.floor(Math.random() * 4);
+    const leaderSpan = 0.035 + Math.random() * 0.075;
+    let pendingCrackles = crackles;
+
+    for (let c = 0; c < crackles; c++) {
+      const onset = Math.max(time + 0.01, start - leaderSpan + (c / crackles) * leaderSpan * 0.9);
+      const src = ctx.createBufferSource();
+      src.buffer = buffers.white;
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.value = 2600 + Math.random() * 3800;
+      bp.Q.value = 2.6 + Math.random() * 2.4;
+      const g = ctx.createGain();
+      const peak = (0.08 + Math.random() * 0.14) * (1 - distKm) * (0.65 + intensity * 0.5);
+      g.gain.setValueAtTime(0.0001, onset);
+      g.gain.linearRampToValueAtTime(peak, onset + 0.0018);
+      g.gain.exponentialRampToValueAtTime(0.0001, onset + 0.014 + Math.random() * 0.014);
+
+      src.connect(bp);
+      bp.connect(g);
+      g.connect(prePanner);
+      src.onended = () => {
+        src.disconnect();
+        bp.disconnect();
+        g.disconnect();
+        pendingCrackles--;
+        if (pendingCrackles <= 0) prePanner.disconnect();
+      };
+      src.start(onset, Math.random() * 5, 0.036);
+    }
+  }
+
+  // Multi-stroke claps stepping downward in frequency
+  if (distKm < 4.8 && variant !== 'c') {
+    const strokes = Math.random() < 0.62 ? (Math.random() < 0.55 ? 2 : 1) : 3;
+    for (let s = 0; s < strokes; s++) {
+      const onset = start + s * (0.14 + Math.random() * 0.24);
+      const isEven = s % 2 === 0;
+      const src = ctx.createBufferSource();
+      src.buffer = isEven ? buffers.pinkA : buffers.white;
+
+      const hp = ctx.createBiquadFilter();
+      hp.type = 'highpass';
+      hp.frequency.value = 85;
+
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      const fcStart = Math.min(
+        isoCrackLp,
+        (variant === 'b' ? 920 : 540) * Math.pow(0.76, s) + intensity * 420,
+      );
+      bp.frequency.setValueAtTime(fcStart, onset);
+      bp.frequency.exponentialRampToValueAtTime(Math.max(95, fcStart * 0.28), onset + 0.65);
+      bp.Q.value = 0.75;
+
+      const g = ctx.createGain();
+      const clapPeak =
+        (variant === 'b' ? 0.44 : 0.26) *
+        Math.pow(0.74, s) *
+        (0.55 + intensity * 0.65) *
+        Math.max(0.25, 1.15 - distKm * 0.2);
+      const dur = 0.35 + Math.random() * 0.45;
+      g.gain.setValueAtTime(0.0001, onset);
+      g.gain.linearRampToValueAtTime(clapPeak, onset + (distKm < 0.9 ? 0.006 : 0.024));
+      g.gain.exponentialRampToValueAtTime(0.0001, onset + dur);
+
+      const pan = ctx.createStereoPanner();
+      pan.pan.value = Math.max(-0.85, Math.min(0.85, basePan + (Math.random() - 0.5) * 0.16));
+
+      src.connect(hp);
+      hp.connect(bp);
+      bp.connect(g);
+      g.connect(pan);
+      pan.connect(destination);
+      src.onended = () => {
+        src.disconnect();
+        hp.disconnect();
+        bp.disconnect();
+        g.disconnect();
+        pan.disconnect();
+      };
+      src.start(onset, Math.random() * 6, dur + 0.05);
+    }
+  }
+
+  // --- STAGE 2: 3D Tortuous Lightning Channel Arrival Bank (14-18 macro-segments) ---
+  const segCount = variant === 'c' ? 10 : 14 + Math.floor(Math.random() * 4);
+  const baseDistM = distKm * 1000;
+  const baseAz = basePan * 1.05;
+  let xM = baseDistM * Math.sin(baseAz);
+  let yM = baseDistM * Math.cos(baseAz);
+  let zM = 120;
+  const segs: Array<{r: number; az: number; directivity: number}> = [];
+  let rMin = Infinity;
+
+  for (let k = 0; k < segCount; k++) {
+    const dx = (Math.random() - 0.5) * 340;
+    const dy = (Math.random() - 0.5) * 280;
+    const dz = 160 + Math.random() * 210;
+    const nx = xM + dx;
+    const ny = yM + dy;
+    const nz = zM + dz;
+    const mx = 0.5 * (xM + nx);
+    const my = 0.5 * (yM + ny);
+    const mz = 0.5 * (zM + nz);
+    const r = Math.sqrt(mx * mx + my * my + mz * mz);
+    if (r < rMin) rMin = r;
+
+    const segLen = Math.sqrt(dx * dx + dy * dy + dz * dz) || 1;
+    const cosPsi = Math.abs((dx * mx + dy * my + dz * mz) / (segLen * Math.max(1, r)));
+    const sin2Psi = Math.max(0.14, 1.0 - cosPsi * cosPsi);
+    const az = Math.atan2(mx, Math.max(120, Math.abs(my)));
+
+    segs.push({r, az, directivity: sin2Psi});
+    xM = nx;
+    yM = ny;
+    zM = nz;
+  }
+
+  let maxArrivalOffset = 0;
+  for (let k = 0; k < segs.length; k++) {
+    const seg = segs[k];
+    const rawOffset = (seg.r - rMin) / 343.0;
+    const tOffset = Math.min(7.5, rawOffset * 0.72);
+    if (tOffset > maxArrivalOffset) maxArrivalOffset = tOffset;
+    const segOnset = start + tOffset;
+
+    if (seg.directivity < 0.25 && k % 2 === 1) continue;
+
+    const src = ctx.createBufferSource();
+    src.buffer = buffers.pinkA;
+
+    const hp = ctx.createBiquadFilter();
+    hp.type = 'highpass';
+    hp.frequency.value = 65;
+
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    const segKm = seg.r / 1000;
+    const segCut = Math.max(
+      135,
+      Math.min(1450, 1650 * Math.exp(-segKm * 0.34) * (0.75 + Math.random() * 0.45)),
+    );
+    lp.frequency.setValueAtTime(segCut, segOnset);
+    lp.frequency.exponentialRampToValueAtTime(Math.max(85, segCut * 0.48), segOnset + 0.55);
+    lp.Q.value = 0.65;
+
+    const g = ctx.createGain();
+    const segDur = 0.28 + Math.random() * 0.46 + segKm * 0.06;
+    const segPeak =
+      (variant === 'c' ? 0.14 : 0.24 + intensity * 0.22) *
+      seg.directivity *
+      Math.min(1.0, (rMin / Math.max(250, seg.r)) * 1.1) *
+      (0.65 + Math.random() * 0.55);
+    g.gain.setValueAtTime(0.0001, segOnset);
+    g.gain.linearRampToValueAtTime(segPeak, segOnset + 0.03 + segKm * 0.008);
+    g.gain.exponentialRampToValueAtTime(0.0001, segOnset + segDur);
+
+    const pan = ctx.createStereoPanner();
+    pan.pan.value = Math.max(-0.88, Math.min(0.88, seg.az * 0.85));
+
+    src.connect(hp);
+    hp.connect(lp);
+    lp.connect(g);
+    g.connect(pan);
+    pan.connect(destination);
+    src.onended = () => {
+      src.disconnect();
+      hp.disconnect();
+      lp.disconnect();
+      g.disconnect();
+      pan.disconnect();
+    };
+    src.start(segOnset, Math.random() * 7, segDur + 0.08);
+  }
+
+  // --- STAGE 3: Undulating Rolling Tail (Rumbler) + Marine Inversion Ducting ---
+  const inversionFactor = variant === 'c' ? 0.92 : variant === 'a' ? 0.48 : 0.22;
+  const rumblerDur = Math.min(
+    21,
+    Math.max(7.2, maxArrivalOffset + 6.8 + inversionFactor * 7.2 + Math.random() * 2.5),
+  );
+  const rumblerSrc = ctx.createBufferSource();
+  rumblerSrc.buffer = buffers.brownA;
+  rumblerSrc.loop = true;
+
+  const rumblerHp = ctx.createBiquadFilter();
+  rumblerHp.type = 'highpass';
+  rumblerHp.frequency.value = 34;
+
+  const rumblerLp = ctx.createBiquadFilter();
+  rumblerLp.type = 'lowpass';
+  const rumblerCut =
+    variant === 'c' ? 115 + intensity * 45 : Math.max(105, 250 - distKm * 22 + intensity * 65);
+  rumblerLp.frequency.setValueAtTime(rumblerCut, start);
+  rumblerLp.frequency.exponentialRampToValueAtTime(
+    Math.max(68, rumblerCut * 0.52),
+    start + rumblerDur,
+  );
+  rumblerLp.Q.value = 0.65;
+
+  const modSrc = ctx.createBufferSource();
+  modSrc.buffer = buffers.pinkA;
+  modSrc.loop = true;
+  const modLp = ctx.createBiquadFilter();
+  modLp.type = 'lowpass';
+  modLp.frequency.value = 2.6 + Math.random() * 2.0;
+  const modDepth = ctx.createGain();
+  modDepth.gain.value = 0.42;
+
+  const rumblerModGain = ctx.createGain();
+  rumblerModGain.gain.value = 0.65;
+
+  const rumblerEnv = ctx.createGain();
+  const rumblerPeak =
+    (variant === 'c' ? 0.48 : 0.42 + intensity * 0.36) * (0.9 + inversionFactor * 0.25);
+  rumblerEnv.gain.setValueAtTime(0.0001, start);
+  rumblerEnv.gain.linearRampToValueAtTime(rumblerPeak, start + 0.42 + distKm * 0.08);
+  rumblerEnv.gain.setTargetAtTime(rumblerPeak * 0.52, start + 1.8, rumblerDur * 0.22);
+  rumblerEnv.gain.exponentialRampToValueAtTime(0.0001, start + rumblerDur);
+
+  const rumblerPan = ctx.createStereoPanner();
+  rumblerPan.pan.value = basePan * (variant === 'c' ? 0.3 : 0.55);
+
+  modSrc.connect(modLp);
+  modLp.connect(modDepth);
+  modDepth.connect(rumblerModGain.gain);
+
+  rumblerSrc.connect(rumblerHp);
+  rumblerHp.connect(rumblerLp);
+  rumblerLp.connect(rumblerModGain);
+  rumblerModGain.connect(rumblerEnv);
+  rumblerEnv.connect(rumblerPan);
+  rumblerPan.connect(destination);
+
+  let rumblerPending = 2;
+  const cleanupRumbler = () => {
+    rumblerPending--;
+    if (rumblerPending <= 0) {
+      rumblerSrc.disconnect();
+      modSrc.disconnect();
+      modLp.disconnect();
+      modDepth.disconnect();
+      rumblerHp.disconnect();
+      rumblerLp.disconnect();
+      rumblerModGain.disconnect();
+      rumblerEnv.disconnect();
+      rumblerPan.disconnect();
+    }
+  };
+  rumblerSrc.onended = cleanupRumbler;
+  modSrc.onended = cleanupRumbler;
+
+  modSrc.start(start, Math.random() * 5);
+  modSrc.stop(start + rumblerDur + 0.12);
+  rumblerSrc.start(start, Math.random() * 8);
+  rumblerSrc.stop(start + rumblerDur + 0.12);
+
+  // --- STAGE 4: Sub-Bass Foundation (Deepener) — Hard 30 Hz HPF + Few Weak-Shock Broadening ---
+  const fewPeakHz = Math.max(33, Math.min(82, 81 * Math.pow(0.2 / Math.max(0.18, distKm), 0.25)));
+  const deepDur = Math.min(13, 4.6 + distKm * 0.75 + inversionFactor * 3.2);
+
+  const deepSrc = ctx.createBufferSource();
+  deepSrc.buffer = buffers.brownA;
+  deepSrc.loop = true;
+
+  const deepHp = ctx.createBiquadFilter();
+  deepHp.type = 'highpass';
+  deepHp.frequency.value = 30;
+  deepHp.Q.value = 0.707;
+
+  const deepPeak = ctx.createBiquadFilter();
+  deepPeak.type = 'peaking';
+  deepPeak.frequency.value = fewPeakHz;
+  deepPeak.Q.value = 1.45;
+  deepPeak.gain.value = 5.5;
+
+  const deepLp = ctx.createBiquadFilter();
+  deepLp.type = 'lowpass';
+  deepLp.frequency.value = variant === 'c' ? 92 : 125;
+  deepLp.Q.value = 0.7;
+
+  const deepEnv = ctx.createGain();
+  const deepAmp = variant === 'c' ? 0.54 : 0.5 + intensity * 0.45;
+  deepEnv.gain.setValueAtTime(0.0001, start);
+  deepEnv.gain.linearRampToValueAtTime(deepAmp, start + 0.24 + distKm * 0.05);
+  deepEnv.gain.exponentialRampToValueAtTime(0.0001, start + deepDur);
+
+  deepSrc.connect(deepHp);
+  deepHp.connect(deepPeak);
+  deepPeak.connect(deepLp);
+  deepLp.connect(deepEnv);
+  deepEnv.connect(destination);
+  deepSrc.onended = () => {
+    deepSrc.disconnect();
+    deepHp.disconnect();
+    deepPeak.disconnect();
+    deepLp.disconnect();
+    deepEnv.disconnect();
+  };
+  deepSrc.start(start, Math.random() * 9);
+  deepSrc.stop(start + deepDur + 0.12);
+
+  return {flashStrength, start, distKm};
+}
+
+/** Bright shoreline sandpiper peep cadence (used in Distant Shorebirds Variant C). */
+export function spawnSandpiperPeeps(
+  ctx: AudioContext,
+  destination: AudioNode,
+  time: number,
+): void {
+  const pan = (Math.random() - 0.5) * 1.5;
+  const distAtten = 0.4 + Math.random() * 0.28;
+  const panner = ctx.createStereoPanner();
+  panner.pan.value = pan;
+  panner.connect(destination);
+
+  const peeps = 3 + Math.floor(Math.random() * 3);
+  const base = 3350 + Math.random() * 750;
+  let pending = peeps;
+
+  for (let i = 0; i < peeps; i++) {
+    const onset = time + i * (0.165 + Math.random() * 0.055);
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.value = 6400;
+
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(base * 0.94, onset);
+    osc.frequency.exponentialRampToValueAtTime(base * 1.18, onset + 0.042);
+    osc.frequency.exponentialRampToValueAtTime(base * 0.9, onset + 0.11);
+
+    g.gain.setValueAtTime(0.0001, onset);
+    g.gain.linearRampToValueAtTime(0.088 * distAtten * (1 - i * 0.09), onset + 0.014);
+    g.gain.exponentialRampToValueAtTime(0.0001, onset + 0.12);
+
+    osc.connect(lp);
+    lp.connect(g);
+    g.connect(panner);
+    osc.onended = () => {
+      osc.disconnect();
+      lp.disconnect();
+      g.disconnect();
+      pending--;
+      if (pending <= 0) panner.disconnect();
+    };
+    osc.start(onset);
+    osc.stop(onset + 0.14);
+  }
+}
+
+/** Fallback formant/waveshaping gull call when the Mindlin RK4 AudioWorklet is unavailable. */
+export function spawnFallbackGullCall(
+  ctx: AudioContext,
+  buffers: AudioBufferBank,
+  destination: AudioNode,
+  time: number,
+  variant: LayerVariant,
+): void {
+  const pan = (Math.random() - 0.5) * (variant === 'c' ? 1.55 : 1.35);
+  const distanceAtten =
+    variant === 'c' ? 0.36 + Math.random() * 0.3 : 0.5 + Math.random() * 0.45;
+  const base = 960 + Math.random() * 240;
+  const dur = 0.44 + Math.random() * 0.2;
+
+  const panner = ctx.createStereoPanner();
+  panner.pan.value = pan;
+  panner.connect(destination);
+
+  const osc = ctx.createOscillator();
+  osc.type = 'sawtooth';
+  osc.frequency.setValueAtTime(base * 0.84, time);
+  osc.frequency.exponentialRampToValueAtTime(base * 1.22, time + dur * 0.24);
+  osc.frequency.exponentialRampToValueAtTime(base * 0.66, time + dur);
+
+  const shaper = ctx.createWaveShaper();
+  shaper.curve = buffers.brassCurve;
+  const bp = ctx.createBiquadFilter();
+  bp.type = 'bandpass';
+  bp.frequency.value = 2350;
+  bp.Q.value = 2.4;
+  const g = ctx.createGain();
+  g.gain.setValueAtTime(0.0001, time);
+  g.gain.linearRampToValueAtTime(0.22 * distanceAtten, time + 0.05);
+  g.gain.exponentialRampToValueAtTime(0.0001, time + dur);
+
+  osc.connect(shaper);
+  shaper.connect(bp);
+  bp.connect(g);
+  g.connect(panner);
+  osc.onended = () => {
+    osc.disconnect();
+    shaper.disconnect();
+    bp.disconnect();
+    g.disconnect();
+    panner.disconnect();
+  };
+  osc.start(time);
+  osc.stop(time + dur + 0.04);
+}
+
+/**
+ * Unified Pneumatic Marine Foghorn Synthesizer (Type F2T Diaphone, COLREG Supertyfon, Steam Chime):
+ * Includes Hirschberg/Gilbert bore steepening, horn-flare HPF, 3 standing-mode formants,
+ * pneumatic valve chuffs, ISO 9613-1 fog LPF, +3 dB sea-surface reinforcement, and headland slap echo.
+ */
+export function spawnFoghornEvent(
+  ctx: AudioContext,
+  buffers: AudioBufferBank,
+  destination: AudioNode,
+  time: number,
+  intensity: number,
+  variant: LayerVariant,
+  durOverride?: number,
+): FoghornSpawnResult {
+  const isSteamChime = variant === 'c' && Math.random() < 0.52;
+  const dur =
+    durOverride ??
+    (variant === 'b'
+      ? 4.2 + Math.random() * 1.1
+      : variant === 'c'
+        ? 3.2 + Math.random() * 0.8
+        : 2.8 + Math.random() * 0.7);
+
+  const releaseDur = variant === 'a' ? 0.52 : variant === 'b' ? 0.13 : isSteamChime ? 0.28 : 0.42;
+  const attackDur = variant === 'b' ? 0.055 : variant === 'a' ? 0.075 : 0.11;
+
+  const fLow =
+    variant === 'b'
+      ? 98 + Math.random() * 18
+      : variant === 'c'
+        ? isSteamChime
+          ? 172 + Math.random() * 26
+          : 122 + Math.random() * 16
+        : 118 + Math.random() * 14;
+  const fHigh = variant === 'a' ? fLow * 1.72 : fLow;
+
+  const boreDrive = ctx.createGain();
+  boreDrive.gain.setValueAtTime(0.18, time);
+  boreDrive.gain.linearRampToValueAtTime(1.04, time + attackDur);
+  boreDrive.gain.linearRampToValueAtTime(0.96, time + attackDur + 0.12);
+  boreDrive.gain.setValueAtTime(0.94, time + dur);
+  boreDrive.gain.exponentialRampToValueAtTime(0.18, time + dur + releaseDur);
+
+  const shaper = ctx.createWaveShaper();
+  shaper.curve = buffers.hornCurve;
+  shaper.oversample = '2x';
+
+  const hornCutoffHp = ctx.createBiquadFilter();
+  hornCutoffHp.type = 'highpass';
+  hornCutoffHp.frequency.value = Math.max(58, fLow * 0.75);
+  hornCutoffHp.Q.value = 0.707;
+
+  const f1 = ctx.createBiquadFilter();
+  f1.type = 'peaking';
+  f1.frequency.value = fLow * 1.82;
+  f1.Q.value = 3.4;
+  f1.gain.value = 5.5;
+
+  const f2 = ctx.createBiquadFilter();
+  f2.type = 'peaking';
+  f2.frequency.value = fLow * 3.1;
+  f2.Q.value = 4.2;
+  f2.gain.value = 4.2;
+
+  const f3 = ctx.createBiquadFilter();
+  f3.type = 'peaking';
+  f3.frequency.value = Math.min(2800, fLow * 4.9);
+  f3.Q.value = 4.8;
+  f3.gain.value = isSteamChime ? 2.8 : 3.2;
+
+  const distKm = variant === 'c' ? (isSteamChime ? 2.4 : 4.8) : variant === 'b' ? 2.6 : 1.9;
+  const isoCut = Math.max(260, Math.min(920, 1080 * Math.exp(-distKm * 0.28) + intensity * 120));
+
+  const fogLp1 = ctx.createBiquadFilter();
+  fogLp1.type = 'lowpass';
+  fogLp1.frequency.value = isoCut;
+  fogLp1.Q.value = 0.65;
+
+  const fogLp2 = ctx.createBiquadFilter();
+  fogLp2.type = 'lowpass';
+  fogLp2.frequency.value = isoCut * 1.28;
+  fogLp2.Q.value = 0.55;
+
+  const seaBoost = ctx.createBiquadFilter();
+  seaBoost.type = 'lowshelf';
+  seaBoost.frequency.value = 250;
+  seaBoost.gain.value = 3.0;
+
+  const driftLfo = ctx.createOscillator();
+  driftLfo.type = 'sine';
+  driftLfo.frequency.value = 1.4 + Math.random() * 1.1;
+  const driftDepth = ctx.createGain();
+  driftDepth.gain.value = 0.016;
+
+  const envGain = ctx.createGain();
+  const peak = (variant === 'c' ? 0.25 : 0.34) + intensity * 0.11;
+  envGain.gain.setValueAtTime(0.0001, time);
+  envGain.gain.linearRampToValueAtTime(peak * 1.04, time + attackDur);
+  envGain.gain.linearRampToValueAtTime(peak * 0.96, time + attackDur + 0.14);
+  envGain.gain.setValueAtTime(peak * 0.94, time + dur);
+  envGain.gain.exponentialRampToValueAtTime(0.0001, time + dur + releaseDur);
+
+  driftLfo.connect(driftDepth);
+  driftDepth.connect(envGain.gain);
+
+  const hornPanVal = -0.45 + Math.random() * 0.9;
+  const panner = ctx.createStereoPanner();
+  panner.pan.value = hornPanVal;
+
+  const slapDelay = ctx.createDelay(3.0);
+  const slapTime = 1.15 + Math.random() * 1.15;
+  slapDelay.delayTime.value = slapTime;
+  const slapLp = ctx.createBiquadFilter();
+  slapLp.type = 'lowpass';
+  slapLp.frequency.value = 340;
+  const slapGain = ctx.createGain();
+  slapGain.gain.value = 0.14;
+  const slapPan = ctx.createStereoPanner();
+  slapPan.pan.value = -hornPanVal * 0.7;
+
+  boreDrive.connect(shaper);
+  shaper.connect(hornCutoffHp);
+  hornCutoffHp.connect(f1);
+  f1.connect(f2);
+  f2.connect(f3);
+  f3.connect(fogLp1);
+  fogLp1.connect(fogLp2);
+  fogLp2.connect(seaBoost);
+  seaBoost.connect(envGain);
+  envGain.connect(panner);
+  panner.connect(destination);
+
+  envGain.connect(slapDelay);
+  slapDelay.connect(slapLp);
+  slapLp.connect(slapGain);
+  slapGain.connect(slapPan);
+  slapPan.connect(destination);
+
+  const totalStop = time + dur + releaseDur + 0.08;
+  const cleanupAt = totalStop + slapTime + 0.15;
+
+  const addPneumaticVoice = (
+    startHz: number,
+    sustainHz: number,
+    endGruntHz: number,
+    stepMidTime: number | null,
+    voiceGain: number,
+    scoopUp: boolean,
+  ) => {
+    const types: OscillatorType[] = ['sawtooth', 'square'];
+    const weights = [0.68, 0.32];
+    for (let i = 0; i < types.length; i++) {
+      const osc = ctx.createOscillator();
+      osc.type = types[i];
+      const og = ctx.createGain();
+      og.gain.value = voiceGain * weights[i];
+
+      if (scoopUp) {
+        osc.frequency.setValueAtTime(startHz * 0.885, time);
+        osc.frequency.exponentialRampToValueAtTime(sustainHz, time + 0.24);
+      } else {
+        osc.frequency.setValueAtTime(startHz * 0.97, time);
+        osc.frequency.exponentialRampToValueAtTime(startHz, time + attackDur);
+      }
+
+      if (stepMidTime !== null && dur > 1.3) {
+        osc.frequency.setValueAtTime(startHz, time + stepMidTime);
+        osc.frequency.exponentialRampToValueAtTime(sustainHz, time + stepMidTime + 0.125);
+      }
+
+      osc.frequency.setValueAtTime(sustainHz, time + dur);
+      osc.frequency.exponentialRampToValueAtTime(
+        Math.max(55, endGruntHz),
+        time + dur + releaseDur,
+      );
+
+      osc.connect(og);
+      og.connect(boreDrive);
+      osc.onended = () => {
+        osc.disconnect();
+        og.disconnect();
+      };
+      osc.start(time);
+      osc.stop(totalStop);
+    }
+  };
+
+  if (variant === 'a') {
+    const stepOffset = dur * 0.44;
+    addPneumaticVoice(fHigh, fLow, 88 + Math.random() * 6, stepOffset, 0.52, false);
+  } else if (variant === 'b') {
+    const beatOffsetHz = 12 + Math.random() * 5;
+    addPneumaticVoice(fLow, fLow, fLow * 0.96, null, 0.36, false);
+    addPneumaticVoice(
+      fLow + beatOffsetHz,
+      fLow + beatOffsetHz,
+      (fLow + beatOffsetHz) * 0.96,
+      null,
+      0.32,
+      false,
+    );
+  } else if (isSteamChime) {
+    addPneumaticVoice(fLow, fLow, fLow * 0.91, null, 0.3, true);
+    addPneumaticVoice(fLow * 1.25, fLow * 1.25, fLow * 1.14, null, 0.24, true);
+    addPneumaticVoice(fLow * 1.5, fLow * 1.5, fLow * 1.36, null, 0.2, true);
+  } else {
+    addPneumaticVoice(fLow * 1.38, fLow * 1.38, 86, null, 0.48, false);
+  }
+
+  const spawnChuff = (onset: number, chuffDur: number, chuffGain: number, centerHz: number) => {
+    const cSrc = ctx.createBufferSource();
+    cSrc.buffer = buffers.pinkA;
+    const cBp = ctx.createBiquadFilter();
+    cBp.type = 'bandpass';
+    cBp.frequency.value = centerHz;
+    cBp.Q.value = 1.4;
+    const cG = ctx.createGain();
+    cG.gain.setValueAtTime(0.0001, onset);
+    cG.gain.linearRampToValueAtTime(chuffGain, onset + 0.018);
+    cG.gain.exponentialRampToValueAtTime(0.0001, onset + chuffDur);
+    cSrc.connect(cBp);
+    cBp.connect(cG);
+    cG.connect(fogLp1);
+    cSrc.onended = () => {
+      cSrc.disconnect();
+      cBp.disconnect();
+      cG.disconnect();
+    };
+    cSrc.start(onset, Math.random() * 6, chuffDur + 0.04);
+  };
+
+  spawnChuff(time, 0.14, isSteamChime ? 0.24 : 0.16, isSteamChime ? 1450 : 950);
+  spawnChuff(time + dur, 0.16, 0.12, 780);
+  if (isSteamChime) {
+    spawnChuff(time + 0.04, dur + releaseDur * 0.6, 0.19, 1750);
+  }
+
+  driftLfo.start(time);
+  driftLfo.stop(cleanupAt);
+  driftLfo.onended = () => {
+    driftLfo.disconnect();
+    driftDepth.disconnect();
+    boreDrive.disconnect();
+    shaper.disconnect();
+    hornCutoffHp.disconnect();
+    f1.disconnect();
+    f2.disconnect();
+    f3.disconnect();
+    fogLp1.disconnect();
+    fogLp2.disconnect();
+    seaBoost.disconnect();
+    envGain.disconnect();
+    panner.disconnect();
+    slapDelay.disconnect();
+    slapLp.disconnect();
+    slapGain.disconnect();
+    slapPan.disconnect();
+  };
+
+  return {dur};
+}
+
+/**
+ * Fallback Cast-Bronze Harbor Buoy Bell (used when off-thread 24-resonator AudioWorklet is unavailable).
+ * Uses ref-counted onended teardown so every oscillator, gain, filter, and shared bus disconnects cleanly.
+ */
+export function spawnHarborBellFallback(
+  ctx: AudioContext,
+  buffers: AudioBufferBank,
+  destination: AudioNode,
+  time: number,
+  intensity: number,
+  variant: LayerVariant,
+): void {
+  const strikes =
+    variant === 'b' ? 1 : Math.random() < 0.42 + intensity * 0.28 ? 2 : 1;
+
+  const primeFreq =
+    variant === 'b'
+      ? 238 + Math.random() * 24
+      : variant === 'c'
+        ? 430 + Math.random() * 40
+        : 335 + Math.random() * 32;
+
+  const partials: {ratio: number; amp: number; decay: number; beatHz: number}[] =
+    variant === 'b'
+      ? [
+          {ratio: 0.5, amp: 0.48, decay: 6.4, beatHz: 0.4},
+          {ratio: 1.0, amp: 0.55, decay: 5.2, beatHz: 0.65},
+          {ratio: 1.183, amp: 0.42, decay: 4.1, beatHz: 0.8},
+          {ratio: 1.506, amp: 0.26, decay: 3.0, beatHz: 0.5},
+          {ratio: 2.0, amp: 0.34, decay: 2.6, beatHz: 0.9},
+          {ratio: 2.514, amp: 0.14, decay: 1.6, beatHz: 0},
+        ]
+      : [
+          {ratio: 0.5, amp: 0.32, decay: 5.5, beatHz: 0.35},
+          {ratio: 1.0, amp: 0.62, decay: 4.6, beatHz: 0.55},
+          {ratio: 1.183, amp: 0.46, decay: 3.6, beatHz: 0.72},
+          {ratio: 1.506, amp: 0.28, decay: 2.7, beatHz: 0.48},
+          {ratio: 2.0, amp: 0.44, decay: 2.3, beatHz: 0.85},
+          {ratio: 2.514, amp: 0.16, decay: 1.3, beatHz: 0},
+          {ratio: 3.011, amp: 0.1, decay: 0.85, beatHz: 0},
+        ];
+
+  const pan = (Math.random() - 0.5) * 1.05;
+  const bellBus = ctx.createGain();
+  bellBus.gain.value = 1.0;
+
+  const airFilter = ctx.createBiquadFilter();
+  airFilter.type = 'lowpass';
+  airFilter.frequency.value = variant === 'c' ? 1280 : variant === 'b' ? 1450 : 1950;
+  airFilter.Q.value = 0.6;
+
+  const panner = ctx.createStereoPanner();
+  panner.pan.value = pan;
+
+  bellBus.connect(airFilter);
+  airFilter.connect(panner);
+  panner.connect(destination);
+
+  let pending = 0;
+  const releaseBus = () => {
+    pending--;
+    if (pending <= 0) {
+      bellBus.disconnect();
+      airFilter.disconnect();
+      panner.disconnect();
+    }
+  };
+
+  for (let s = 0; s < strikes; s++) {
+    const onset = time + s * (0.58 + Math.random() * 0.36);
+    const strikeGain =
+      (variant === 'c' ? 0.085 : 0.125 + intensity * 0.05) * (s === 0 ? 1.0 : 0.68);
+
+    // 1. Iron clapper-on-bronze physical strike transient
+    pending++;
+    const clapperSrc = ctx.createBufferSource();
+    clapperSrc.buffer = buffers.white;
+    const clapperBp = ctx.createBiquadFilter();
+    clapperBp.type = 'bandpass';
+    clapperBp.frequency.value = primeFreq * 4.2;
+    clapperBp.Q.value = 2.8;
+    const clapperG = ctx.createGain();
+    clapperG.gain.setValueAtTime(0.0001, onset);
+    clapperG.gain.linearRampToValueAtTime(strikeGain * 1.15, onset + 0.003);
+    clapperG.gain.exponentialRampToValueAtTime(0.0001, onset + 0.032);
+    clapperSrc.connect(clapperBp);
+    clapperBp.connect(clapperG);
+    clapperG.connect(bellBus);
+    clapperSrc.onended = () => {
+      clapperSrc.disconnect();
+      clapperBp.disconnect();
+      clapperG.disconnect();
+      releaseBus();
+    };
+    clapperSrc.start(onset, Math.random() * 5, 0.04);
+
+    // 2. Cast-bronze modal partials with realistic beating pairs
+    for (const p of partials) {
+      const freq = primeFreq * p.ratio;
+      const decay = p.decay * (0.88 + Math.random() * 0.24);
+      const amp = strikeGain * p.amp;
+
+      pending++;
+      const oscA = ctx.createOscillator();
+      const gA = ctx.createGain();
+      oscA.type = 'sine';
+      oscA.frequency.value = freq;
+      gA.gain.setValueAtTime(0.0001, onset);
+      gA.gain.linearRampToValueAtTime(amp, onset + 0.006);
+      gA.gain.exponentialRampToValueAtTime(0.0001, onset + decay);
+      oscA.connect(gA);
+      gA.connect(bellBus);
+      oscA.onended = () => {
+        oscA.disconnect();
+        gA.disconnect();
+        releaseBus();
+      };
+      oscA.start(onset);
+      oscA.stop(onset + decay + 0.08);
+
+      if (p.beatHz > 0) {
+        pending++;
+        const oscB = ctx.createOscillator();
+        const gB = ctx.createGain();
+        oscB.type = 'sine';
+        oscB.frequency.value = freq + p.beatHz;
+        gB.gain.setValueAtTime(0.0001, onset);
+        gB.gain.linearRampToValueAtTime(amp * 0.62, onset + 0.009);
+        gB.gain.exponentialRampToValueAtTime(0.0001, onset + decay * 0.94);
+        oscB.connect(gB);
+        gB.connect(bellBus);
+        oscB.onended = () => {
+          oscB.disconnect();
+          gB.disconnect();
+          releaseBus();
+        };
+        oscB.start(onset);
+        oscB.stop(onset + decay + 0.08);
+      }
+    }
+  }
+}

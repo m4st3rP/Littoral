@@ -85,12 +85,14 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onDestroy() {
         LittoralMediaState.setActionListener(null);
-        Intent stopIntent = new Intent(this, LittoralMediaService.class);
-        stopIntent.setAction(LittoralMediaService.ACTION_STOP);
-        try {
-            startService(stopIntent);
-        } catch (Exception ignored) {
-            stopService(new Intent(this, LittoralMediaService.class));
+        if (!isChangingConfigurations()) {
+            Intent stopIntent = new Intent(this, LittoralMediaService.class);
+            stopIntent.setAction(LittoralMediaService.ACTION_STOP);
+            try {
+                startService(stopIntent);
+            } catch (Exception ignored) {
+                stopService(new Intent(this, LittoralMediaService.class));
+            }
         }
         super.onDestroy();
     }
@@ -281,13 +283,20 @@ public class MainActivity extends BridgeActivity {
                         ContextCompat.startForegroundService(MainActivity.this, serviceIntent);
                     } else if (isPlaying) {
                         serviceIntent.setAction(LittoralMediaService.ACTION_UPDATE);
-                        ContextCompat.startForegroundService(MainActivity.this, serviceIntent);
+                        startService(serviceIntent);
                     } else {
                         serviceIntent.setAction(LittoralMediaService.ACTION_PAUSE_STATE);
                         startService(serviceIntent);
                     }
                 } catch (Exception ignored) {
-                    // Protect against background start restrictions if system blocks FGS
+                    if (isPlaying) {
+                        try {
+                            serviceIntent.setAction(LittoralMediaService.ACTION_START);
+                            ContextCompat.startForegroundService(MainActivity.this, serviceIntent);
+                        } catch (Exception ignoredAgain) {
+                            // Protect against background start restrictions if system blocks FGS
+                        }
+                    }
                 }
             });
         }

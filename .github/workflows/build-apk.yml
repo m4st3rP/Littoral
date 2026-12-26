@@ -26,7 +26,10 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v6
         with:
-          node-version: '24'
+          node-version: '22'
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
 
       - name: Setup Java 21
         uses: actions/setup-java@v5
@@ -38,7 +41,12 @@ jobs:
         uses: gradle/actions/setup-gradle@v6
 
       - name: Install web dependencies
-        run: npm install --no-audit --no-fund --legacy-peer-deps
+        run: bun install --frozen-lockfile
+
+      - name: Type-check and run unit tests
+        run: |
+          bun run lint
+          bun run test
 
       - name: Install Capacitor Android toolchain
         run: |
@@ -52,12 +60,12 @@ jobs:
       - name: Build web assets for Android
         env:
           VITE_BASE_PATH: /
-        run: npm run build
+        run: bun run build
 
       - name: Prepare Capacitor JSON config and initialize Android project
         run: |
           if [ -f "capacitor.config.ts" ] && [ ! -f "capacitor.config.json" ]; then
-            npx tsx -e "import fs from 'node:fs'; import config from './capacitor.config.ts'; fs.writeFileSync('capacitor.config.json', JSON.stringify(config, null, 2));"
+            bun -e "import fs from 'node:fs'; import config from './capacitor.config.ts'; fs.writeFileSync('capacitor.config.json', JSON.stringify(config, null, 2));"
             rm -f capacitor.config.ts
           fi
           if [ ! -d "android" ]; then

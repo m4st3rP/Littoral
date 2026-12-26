@@ -40,7 +40,7 @@ const LAYER_ICONS: Record<SoundLayerId, React.ComponentType<{className?: string}
 const VARIANTS: LayerVariant[] = ['a', 'b', 'c'];
 const SPORADIC_LAYERS: SoundLayerId[] = ['thunder', 'birds', 'foghorn'];
 
-export const LayerMixerRow: React.FC<LayerMixerRowProps> = ({
+export const LayerMixerRow: React.FC<LayerMixerRowProps> = React.memo(({
   id,
   config,
   effectiveIntensity,
@@ -147,7 +147,7 @@ export const LayerMixerRow: React.FC<LayerMixerRowProps> = ({
         </div>
       </div>
 
-      {/* Temporary A / B / C Acoustic Variant Switcher */}
+      {/* A / B / C Acoustic Variant Switcher */}
       <div
         className="mt-3 grid grid-cols-3 gap-1 rounded-xl p-1 bg-black/20"
         role="group"
@@ -246,4 +246,6 @@ export const LayerMixerRow: React.FC<LayerMixerRowProps> = ({
       </div>
     </div>
   );
-};
+});
+
+LayerMixerRow.displayName = 'LayerMixerRow';

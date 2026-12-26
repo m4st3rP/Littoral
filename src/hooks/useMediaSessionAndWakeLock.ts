@@ -73,6 +73,7 @@ export function useMediaSessionAndWakeLock({
   // Track whether playback has started at least once so we don't post a notification on cold launch
   const hasPlayedRef = useRef(false);
   const silentAudioRef = useRef<HTMLAudioElement | null>(null);
+  const lastNativeStateRef = useRef<string | null>(null);
 
   // Keep latest callbacks in refs so native/MediaSession listeners never go stale or miss events
   const handlersRef = useRef({onPlay, onPause, onNextPreset, onPreviousPreset});
@@ -119,6 +120,10 @@ export function useMediaSessionAndWakeLock({
     }
     if (!hasPlayedRef.current) return;
 
+    const key = `${isPlaying ? 1 : 0}|${presetName}|${weatherLabel}`;
+    if (lastNativeStateRef.current === key) return;
+    lastNativeStateRef.current = key;
+
     try {
       androidBridge.updateMediaState(isPlaying, presetName, weatherLabel);
     } catch {
@@ -155,26 +160,12 @@ export function useMediaSessionAndWakeLock({
     };
   }, []);
 
+  // Register MediaSession action handlers ONCE on mount so drift/metadata updates never churn handlers
   useEffect(() => {
     if (getAndroidBridge()) return;
     if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
 
-    const baseUrl = import.meta.env.BASE_URL || '/';
-    const icon192 = `${baseUrl}pwa-192x192.png`;
-    const icon512 = `${baseUrl}pwa-512x512.png`;
-
     try {
-      navigator.mediaSession.metadata = new MediaMetadata({
-        title: presetName,
-        artist: 'Littoral Coastal Soundscape',
-        album: weatherLabel,
-        artwork: [
-          {src: icon192, sizes: '192x192', type: 'image/png'},
-          {src: icon512, sizes: '512x512', type: 'image/png'},
-        ],
-      });
-      navigator.mediaSession.playbackState = isPlaying ? 'playing' : 'paused';
-
       navigator.mediaSession.setActionHandler('play', () => handlersRef.current.onPlay());
       navigator.mediaSession.setActionHandler('pause', () => handlersRef.current.onPause());
       navigator.mediaSession.setActionHandler('stop', () => handlersRef.current.onPause());
@@ -199,9 +190,34 @@ export function useMediaSessionAndWakeLock({
         }
       }
     };
+  }, []);
+
+  // Lightweight metadata + playbackState updates
+  useEffect(() => {
+    if (getAndroidBridge()) return;
+    if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
+
+    const baseUrl = import.meta.env.BASE_URL || '/';
+    const icon192 = `${baseUrl}pwa-192x192.png`;
+    const icon512 = `${baseUrl}pwa-512x512.png`;
+
+    try {
+      navigator.mediaSession.metadata = new MediaMetadata({
+        title: presetName,
+        artist: 'Littoral Coastal Soundscape',
+        album: weatherLabel,
+        artwork: [
+          {src: icon192, sizes: '192x192', type: 'image/png'},
+          {src: icon512, sizes: '512x512', type: 'image/png'},
+        ],
+      });
+      navigator.mediaSession.playbackState = isPlaying ? 'playing' : 'paused';
+    } catch {
+      // Some embedded browsers restrict mediaSession metadata
+    }
   }, [isPlaying, presetName, weatherLabel]);
 
-  // 3. Manage Screen Wake Lock for bedside listening (auto-reacquires on tab visibility)
+  // 3. Manage Screen Wake Lock for bedside listening (auto-reacquires on tab visibility, no sentinel leaks)
   useEffect(() => {
     const supported = typeof navigator !== 'undefined' && 'wakeLock' in navigator;
     setWakeLockSupported(supported);
@@ -209,9 +225,26 @@ export function useMediaSessionAndWakeLock({
 
     let cancelled = false;
 
+    const release = async () => {
+      const existing = wakeLockRef.current;
+      wakeLockRef.current = null;
+      if (existing && !existing.released) {
+        try {
+          await existing.release();
+        } catch {
+          // Already released
+        }
+      }
+      setWakeLockActive(false);
+    };
+
     const acquire = async () => {
       if (!wakeLockEnabled || !isPlaying || document.visibilityState !== 'visible') {
         await release();
+        return;
+      }
+      if (wakeLockRef.current && !wakeLockRef.current.released) {
+        setWakeLockActive(true);
         return;
       }
       try {
@@ -220,12 +253,15 @@ export function useMediaSessionAndWakeLock({
         };
         const sentinel = await nav.wakeLock.request('screen');
         if (cancelled) {
-          await sentinel.release();
+          await sentinel.release().catch(() => undefined);
           return;
         }
         wakeLockRef.current = sentinel;
         setWakeLockActive(true);
         sentinel.addEventListener('release', () => {
+          if (wakeLockRef.current === sentinel) {
+            wakeLockRef.current = null;
+          }
           setWakeLockActive(false);
         });
       } catch {
@@ -233,23 +269,11 @@ export function useMediaSessionAndWakeLock({
       }
     };
 
-    const release = async () => {
-      if (wakeLockRef.current) {
-        try {
-          await wakeLockRef.current.release();
-        } catch {
-          // Already released
-        }
-        wakeLockRef.current = null;
-      }
-      setWakeLockActive(false);
-    };
-
-    acquire();
+    void acquire();
 
     const handleVisibility = () => {
       if (document.visibilityState === 'visible') {
-        acquire();
+        void acquire();
       }
     };
 
@@ -257,7 +281,7 @@ export function useMediaSessionAndWakeLock({
     return () => {
       cancelled = true;
       document.removeEventListener('visibilitychange', handleVisibility);
-      release();
+      void release();
     };
   }, [wakeLockEnabled, isPlaying]);
 

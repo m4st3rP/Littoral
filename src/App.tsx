@@ -24,78 +24,20 @@ import {SleepTimerPanel} from './components/SleepTimerPanel';
 import {
   BUILT_IN_PRESETS,
   cloneMix,
+  computeMasterIntensityPct,
   computeStormIndex,
   getWeatherBand,
   LAYER_DESCRIPTORS,
   LAYER_ORDER,
 } from './data/presets';
+import {useAdaptiveTheme} from './hooks/useAdaptiveTheme';
+import {useIsDesktop} from './hooks/useIsDesktop';
 import {useMediaSessionAndWakeLock} from './hooks/useMediaSessionAndWakeLock';
+import {usePersistedSoundscape} from './hooks/usePersistedSoundscape';
 import {usePWAInstall} from './hooks/usePWAInstall';
-import {
-  CoastalPreset,
-  LayerMixMap,
-  LayerVariant,
-  MobileTab,
-  SoundLayerId,
-  VisualSettings,
-  WeatherDriftState,
-} from './types/soundscape';
-import {computeAdaptiveTheme} from './utils/adaptiveTheme';
-import {getAndroidBridge} from './utils/androidBridge';
-
-const STORAGE_KEY = 'littoral:state:v1';
-
-interface PersistedState {
-  layers: LayerMixMap;
-  activePresetId: string | null;
-  customPresets: CoastalPreset[];
-  masterVolume: number;
-  drift: WeatherDriftState;
-  visuals: VisualSettings;
-  wakeLockEnabled: boolean;
-}
-
-function loadPersistedState(): PersistedState {
-  const fallback: PersistedState = {
-    layers: cloneMix(BUILT_IN_PRESETS[0].layers),
-    activePresetId: BUILT_IN_PRESETS[0].id,
-    customPresets: [],
-    masterVolume: 78,
-    drift: {...BUILT_IN_PRESETS[0].drift},
-    visuals: {nightMode: false},
-    wakeLockEnabled: false,
-  };
-
-  if (typeof window === 'undefined') return fallback;
-  try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return fallback;
-    const parsed = JSON.parse(raw) as Partial<PersistedState>;
-    const mergedLayers = parsed.layers
-      ? cloneMix({...fallback.layers, ...parsed.layers})
-      : fallback.layers;
-    return {
-      layers: mergedLayers,
-      activePresetId:
-        parsed.activePresetId !== undefined ? parsed.activePresetId : fallback.activePresetId,
-      customPresets: Array.isArray(parsed.customPresets)
-        ? parsed.customPresets.map((p) => ({
-            ...p,
-            layers: cloneMix(p.layers || {}),
-          }))
-        : [],
-      masterVolume:
-        typeof parsed.masterVolume === 'number'
-          ? Math.max(0, Math.min(100, parsed.masterVolume))
-          : fallback.masterVolume,
-      drift: parsed.drift ? {...fallback.drift, ...parsed.drift} : fallback.drift,
-      visuals: {nightMode: Boolean(parsed.visuals?.nightMode)},
-      wakeLockEnabled: Boolean(parsed.wakeLockEnabled),
-    };
-  } catch {
-    return fallback;
-  }
-}
+import {useSleepTimer} from './hooks/useSleepTimer';
+import {useWeatherDrift} from './hooks/useWeatherDrift';
+import {CoastalPreset, LayerVariant, MobileTab, SoundLayerId} from './types/soundscape';
 
 function formatShortClock(seconds: number): string {
   const m = Math.floor(seconds / 60);
@@ -104,15 +46,23 @@ function formatShortClock(seconds: number): string {
 }
 
 export default function App() {
-  const initial = useMemo(() => loadPersistedState(), []);
-
-  const [layers, setLayers] = useState<LayerMixMap>(initial.layers);
-  const [customPresets, setCustomPresets] = useState<CoastalPreset[]>(initial.customPresets);
-  const [activePresetId, setActivePresetId] = useState<string | null>(initial.activePresetId);
-  const [masterVolume, setMasterVolume] = useState<number>(initial.masterVolume);
-  const [drift, setDrift] = useState<WeatherDriftState>(initial.drift);
-  const [visuals, setVisuals] = useState<VisualSettings>(initial.visuals);
-  const [wakeLockEnabled, setWakeLockEnabled] = useState<boolean>(initial.wakeLockEnabled);
+  const {
+    initial,
+    layers,
+    setLayers,
+    customPresets,
+    setCustomPresets,
+    activePresetId,
+    setActivePresetId,
+    masterVolume,
+    setMasterVolume,
+    drift,
+    setDrift,
+    visuals,
+    setVisuals,
+    wakeLockEnabled,
+    setWakeLockEnabled,
+  } = usePersistedSoundscape();
 
   const [isPlaying, setIsPlaying] = useState(false);
   const [mobileTab, setMobileTab] = useState<MobileTab>('mixer');
@@ -121,55 +71,54 @@ export default function App() {
   );
   const [toast, setToast] = useState<string | null>(null);
 
-  // Weather drift offsets per layer (-28..+28)
-  const [driftOffsets, setDriftOffsets] = useState<Record<SoundLayerId, number>>({
-    waves: 0,
-    rain: 0,
-    puddles: 0,
-    wind: 0,
-    thunder: 0,
-    birds: 0,
-    gravel: 0,
-    foghorn: 0,
-  });
+  const isDesktop = useIsDesktop();
 
-  // Sleep timer state
-  const [timerEndAt, setTimerEndAt] = useState<number | null>(null);
-  const [timerTotalSec, setTimerTotalSec] = useState<number>(0);
-  const [timerRemainingSec, setTimerRemainingSec] = useState<number | null>(null);
-
-  // Persistent procedural Web Audio engine instance
+  // Persistent procedural Web Audio engine instance (StrictMode-safe via generation counter)
   const engineRef = useRef<CoastalAudioEngine | null>(null);
   if (!engineRef.current) {
     engineRef.current = new CoastalAudioEngine(initial.layers);
   }
 
+  const layersRef = useRef(layers);
+  layersRef.current = layers;
+
   const toastTimeoutRef = useRef<number | null>(null);
+  const auditionTimeoutRef = useRef<number | null>(null);
+
   const showToast = useCallback((message: string) => {
     setToast(message);
     if (toastTimeoutRef.current !== null) {
       window.clearTimeout(toastTimeoutRef.current);
     }
-    toastTimeoutRef.current = window.setTimeout(() => setToast(null), 2600);
+    toastTimeoutRef.current = window.setTimeout(() => {
+      toastTimeoutRef.current = null;
+      setToast(null);
+    }, 2600);
   }, []);
 
-  // Compute effective mix combining user baselines + organic weather drift
-  const effectiveLayers = useMemo<LayerMixMap>(() => {
-    if (!drift.enabled) return layers;
-    const next = cloneMix(layers);
-    for (const id of LAYER_ORDER) {
-      if (next[id].enabled) {
-        next[id].intensity = Math.max(
-          0,
-          Math.min(100, Math.round(next[id].intensity + driftOffsets[id])),
-        );
+  // Cleanup Web Audio context and pending timeouts on unmount
+  useEffect(() => {
+    return () => {
+      if (toastTimeoutRef.current !== null) {
+        window.clearTimeout(toastTimeoutRef.current);
+        toastTimeoutRef.current = null;
       }
-    }
-    return next;
-  }, [layers, drift.enabled, driftOffsets]);
+      if (auditionTimeoutRef.current !== null) {
+        window.clearTimeout(auditionTimeoutRef.current);
+        auditionTimeoutRef.current = null;
+      }
+      engineRef.current?.dispose();
+    };
+  }, []);
+
+  const effectiveLayers = useWeatherDrift(layers, drift, isPlaying);
 
   const stormIndex = useMemo(() => computeStormIndex(effectiveLayers), [effectiveLayers]);
   const stormPct = Math.round(stormIndex * 100);
+  const masterIntensityPct = useMemo(
+    () => computeMasterIntensityPct(effectiveLayers),
+    [effectiveLayers],
+  );
   const weatherBand = getWeatherBand(stormPct);
 
   const allPresets = useMemo(
@@ -185,55 +134,8 @@ export default function App() {
   const {isInstallable, isInstalled, isIOS} = usePWAInstall();
   const hasNativeInstallButton = !isInstalled && (isInstallable || isIOS);
 
-  // Sync adaptive sky & OLED Night Mode CSS variables + mobile browser theme-color
-  const theme = useMemo(
-    () => computeAdaptiveTheme(stormIndex, visuals.nightMode),
-    [stormIndex, visuals.nightMode],
-  );
-
-  useEffect(() => {
-    const root = document.documentElement;
-    root.dataset.visualMode = visuals.nightMode ? 'night' : 'adaptive';
-    root.style.setProperty('--sky-top', theme.skyTop);
-    root.style.setProperty('--sky-mid', theme.skyMid);
-    root.style.setProperty('--sky-horizon', theme.skyHorizon);
-    root.style.setProperty('--surface', theme.surface);
-    root.style.setProperty('--surface-elevated', theme.surfaceElevated);
-    root.style.setProperty('--border-subtle', theme.borderSubtle);
-    root.style.setProperty('--accent', theme.accent);
-    root.style.setProperty('--accent-soft', theme.accentSoft);
-    root.style.setProperty('--accent-contrast', theme.accentContrast);
-    root.style.setProperty('--text-primary', theme.textPrimary);
-    root.style.setProperty('--text-muted', theme.textMuted);
-
-    const metaTheme = document.querySelector('meta[name="theme-color"]');
-    if (metaTheme) {
-      metaTheme.setAttribute('content', theme.themeColorMeta);
-    }
-    try {
-      getAndroidBridge()?.setSystemBarColor(theme.themeColorMeta);
-    } catch {
-      // Ignore native bridge color update failure
-    }
-  }, [theme, visuals.nightMode]);
-
-  // Persist user settings & mixes offline in localStorage
-  useEffect(() => {
-    const payload: PersistedState = {
-      layers,
-      activePresetId,
-      customPresets,
-      masterVolume,
-      drift,
-      visuals,
-      wakeLockEnabled,
-    };
-    try {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
-    } catch {
-      // Storage unavailable
-    }
-  }, [layers, activePresetId, customPresets, masterVolume, drift, visuals, wakeLockEnabled]);
+  // Sync adaptive sky & OLED Night Mode CSS variables + deduplicated Android bar tint
+  useAdaptiveTheme(stormIndex, visuals.nightMode);
 
   // Push mix & master volume updates smoothly into procedural DSP engine
   useEffect(() => {
@@ -244,54 +146,16 @@ export default function App() {
     engineRef.current?.setMasterVolume(masterVolume / 100);
   }, [masterVolume]);
 
-  // Cleanup Web Audio context on unmount
-  useEffect(() => {
-    return () => {
-      engineRef.current?.dispose();
-    };
+  const handleFadeMultiplierChange = useCallback((multiplier01: number) => {
+    engineRef.current?.setFadeMultiplier(multiplier01);
   }, []);
 
-  // Organic Weather Drift modulation loop (incommensurate slow curves per layer)
-  useEffect(() => {
-    if (!isPlaying || !drift.enabled) {
-      setDriftOffsets({
-        waves: 0,
-        rain: 0,
-        puddles: 0,
-        wind: 0,
-        thunder: 0,
-        birds: 0,
-        gravel: 0,
-        foghorn: 0,
-      });
-      return;
-    }
-
-    const startMs = performance.now();
-    const amplitude = drift.speed === 'gentle' ? 9 : drift.speed === 'natural' ? 16 : 25;
-    const rate = drift.speed === 'gentle' ? 0.011 : drift.speed === 'natural' ? 0.021 : 0.036;
-
-    const id = window.setInterval(() => {
-      const elapsed = (performance.now() - startMs) / 1000;
-      setDriftOffsets({
-        waves: Math.sin(elapsed * rate * 1.0) * amplitude * 0.9,
-        rain: Math.sin(elapsed * rate * 1.37 + 1.2) * amplitude,
-        puddles: Math.sin(elapsed * rate * 1.29 + 1.9) * amplitude * 0.9,
-        wind: Math.sin(elapsed * rate * 1.63 + 2.5) * amplitude,
-        thunder: Math.sin(elapsed * rate * 0.79 + 0.7) * amplitude * 0.85,
-        birds: Math.sin(elapsed * rate * 1.13 + 3.8) * amplitude * 0.65,
-        gravel: Math.sin(elapsed * rate * 1.04 + 0.3) * amplitude * 0.8,
-        foghorn: Math.sin(elapsed * rate * 0.67 + 4.4) * amplitude * 0.7,
-      });
-    }, 1000);
-
-    return () => window.clearInterval(id);
-  }, [isPlaying, drift.enabled, drift.speed]);
+  const resumeFadeRef = useRef<() => number>(() => 1);
 
   const handlePlay = useCallback(async () => {
     if (!engineRef.current) return;
     engineRef.current.setMasterVolume(masterVolume / 100);
-    engineRef.current.setFadeMultiplier(1);
+    engineRef.current.setFadeMultiplier(resumeFadeRef.current());
     await engineRef.current.start();
     setIsPlaying(true);
   }, [masterVolume]);
@@ -302,6 +166,24 @@ export default function App() {
     await engineRef.current.pause();
   }, []);
 
+  const {
+    timerTotalSec,
+    timerRemainingSec,
+    isFadingOut,
+    startTimer: handleStartTimer,
+    extendTimer: handleExtendTimer,
+    cancelTimer: handleCancelTimer,
+    getResumeFadeMultiplier,
+  } = useSleepTimer({
+    isPlaying,
+    onStartPlayback: handlePlay,
+    onPausePlayback: handlePause,
+    onFadeMultiplierChange: handleFadeMultiplierChange,
+    onToast: showToast,
+  });
+
+  resumeFadeRef.current = getResumeFadeMultiplier;
+
   const togglePlay = useCallback(() => {
     if (isPlaying) {
       void handlePause();
@@ -310,172 +192,127 @@ export default function App() {
     }
   }, [isPlaying, handlePause, handlePlay]);
 
-  // Drift-corrected Sleep Timer with smooth final 60-second fade-out
-  const isFadingOut =
-    timerRemainingSec !== null && timerRemainingSec <= Math.min(60, timerTotalSec);
-
-  useEffect(() => {
-    if (timerEndAt === null) {
-      setTimerRemainingSec(null);
-      engineRef.current?.setFadeMultiplier(1);
-      return;
-    }
-
-    const tick = () => {
-      const remaining = Math.max(0, Math.ceil((timerEndAt - Date.now()) / 1000));
-      setTimerRemainingSec(remaining);
-
-      const fadeWindow = Math.min(60, Math.max(10, timerTotalSec));
-      if (remaining <= fadeWindow && remaining > 0) {
-        const linear = remaining / fadeWindow;
-        // Logarithmic-feeling exponential fade curve for natural sleep transition
-        engineRef.current?.setFadeMultiplier(Math.max(0.01, linear * linear));
-      } else if (remaining > fadeWindow) {
-        engineRef.current?.setFadeMultiplier(1);
-      }
-
-      if (remaining <= 0) {
-        setTimerEndAt(null);
-        setTimerRemainingSec(null);
-        void handlePause().then(() => {
-          engineRef.current?.setFadeMultiplier(1);
-        });
-        showToast('Sleep timer finished — soundscape paused');
-      }
-    };
-
-    tick();
-    const id = window.setInterval(tick, 500);
-    return () => window.clearInterval(id);
-  }, [timerEndAt, timerTotalSec, handlePause, showToast]);
-
-  const handleStartTimer = useCallback(
-    (minutes: number) => {
-      const total = Math.max(60, Math.round(minutes * 60));
-      setTimerTotalSec(total);
-      setTimerEndAt(Date.now() + total * 1000);
-      if (!isPlaying) {
-        void handlePlay();
-      }
-      showToast(`Sleep timer set for ${minutes} min`);
-    },
-    [isPlaying, handlePlay, showToast],
-  );
-
-  const handleExtendTimer = useCallback(
-    (extraMinutes: number) => {
-      if (timerEndAt === null) return;
-      const extraMs = extraMinutes * 60 * 1000;
-      setTimerTotalSec((prev) => prev + extraMinutes * 60);
-      setTimerEndAt((prev) => (prev !== null ? prev + extraMs : null));
-      showToast(`Extended timer by ${extraMinutes} min`);
-    },
-    [timerEndAt, showToast],
-  );
-
-  const handleCancelTimer = useCallback(() => {
-    setTimerEndAt(null);
-    setTimerRemainingSec(null);
-    engineRef.current?.setFadeMultiplier(1);
-    showToast('Sleep timer cancelled');
-  }, [showToast]);
-
   // Layer control handlers
-  const handleToggleLayer = useCallback((id: SoundLayerId) => {
-    setActivePresetId(null);
-    setLayers((prev) => {
-      const next = cloneMix(prev);
-      next[id].enabled = !next[id].enabled;
-      if (next[id].enabled && next[id].level === 0) {
-        next[id].level = 45;
-      }
-      return next;
-    });
-  }, []);
+  const handleToggleLayer = useCallback(
+    (id: SoundLayerId) => {
+      setActivePresetId(null);
+      setLayers((prev) => {
+        const next = cloneMix(prev);
+        next[id].enabled = !next[id].enabled;
+        if (next[id].enabled && next[id].level === 0) {
+          next[id].level = 45;
+        }
+        return next;
+      });
+    },
+    [setActivePresetId, setLayers],
+  );
 
-  const handleLevelChange = useCallback((id: SoundLayerId, level: number) => {
-    setActivePresetId(null);
-    setLayers((prev) => {
-      const next = cloneMix(prev);
-      next[id].level = level;
-      if (level > 0 && !next[id].enabled) {
-        next[id].enabled = true;
-      } else if (level === 0 && next[id].enabled) {
-        next[id].enabled = false;
-      }
-      return next;
-    });
-  }, []);
+  const handleLevelChange = useCallback(
+    (id: SoundLayerId, level: number) => {
+      setActivePresetId(null);
+      setLayers((prev) => {
+        const next = cloneMix(prev);
+        next[id].level = level;
+        if (level > 0 && !next[id].enabled) {
+          next[id].enabled = true;
+        } else if (level === 0 && next[id].enabled) {
+          next[id].enabled = false;
+        }
+        return next;
+      });
+    },
+    [setActivePresetId, setLayers],
+  );
 
-  const handleIntensityChange = useCallback((id: SoundLayerId, intensity: number) => {
-    setActivePresetId(null);
-    setLayers((prev) => {
-      const next = cloneMix(prev);
-      next[id].intensity = intensity;
-      if (!next[id].enabled) {
-        next[id].enabled = true;
-        if (next[id].level === 0) next[id].level = 50;
-      }
-      return next;
-    });
-  }, []);
+  const handleIntensityChange = useCallback(
+    (id: SoundLayerId, intensity: number) => {
+      setActivePresetId(null);
+      setLayers((prev) => {
+        const next = cloneMix(prev);
+        next[id].intensity = intensity;
+        if (!next[id].enabled) {
+          next[id].enabled = true;
+          if (next[id].level === 0) next[id].level = 50;
+        }
+        return next;
+      });
+    },
+    [setActivePresetId, setLayers],
+  );
 
   const handleVariantChange = useCallback(
     (id: SoundLayerId, variant: LayerVariant) => {
       setActivePresetId(null);
-      setLayers((prev) => {
-        const next = cloneMix(prev);
-        next[id].variant = variant;
-        if (!next[id].enabled) {
-          next[id].enabled = true;
-          if (next[id].level === 0) next[id].level = 55;
-        }
-        // Push immediately to audio engine so audition reflects the newly picked variant right away
-        engineRef.current?.setMix(next, 0.16);
-        return next;
-      });
+      const next = cloneMix(layersRef.current);
+      next[id].variant = variant;
+      if (!next[id].enabled) {
+        next[id].enabled = true;
+        if (next[id].level === 0) next[id].level = 55;
+      }
+      setLayers(next);
+      // Push immediately to audio engine outside the state updater (StrictMode-pure)
+      engineRef.current?.setMix(next, 0.16);
+
       const label = LAYER_DESCRIPTORS[id].variants[variant].label;
       showToast(`${LAYER_DESCRIPTORS[id].name}: ${label}`);
 
       if (isPlaying && (id === 'thunder' || id === 'birds' || id === 'foghorn')) {
-        window.setTimeout(() => engineRef.current?.auditionLayer(id), 80);
+        if (auditionTimeoutRef.current !== null) {
+          window.clearTimeout(auditionTimeoutRef.current);
+        }
+        auditionTimeoutRef.current = window.setTimeout(() => {
+          auditionTimeoutRef.current = null;
+          engineRef.current?.auditionLayer(id);
+        }, 80);
       }
     },
-    [isPlaying, showToast],
+    [isPlaying, setActivePresetId, setLayers, showToast],
   );
 
-  // Master Storminess macro sweep (proportionally guides all enabled layers from Calm to Stormy)
-  const handleMasterStormSweep = useCallback((targetStorm: number) => {
-    setActivePresetId(null);
-    setLayers((prev) => {
-      const next = cloneMix(prev);
-      const enabledIds = LAYER_ORDER.filter((id) => next[id].enabled);
-      if (enabledIds.length === 0) {
-        next.waves.enabled = true;
-        next.waves.intensity = targetStorm;
-        return next;
-      }
-      for (const id of enabledIds) {
-        // Subtle organic spread around macro target so layers retain natural texture
-        const offset =
-          id === 'waves'
-            ? 2
-            : id === 'wind'
-              ? 4
-              : id === 'rain'
-                ? 0
-                : id === 'puddles'
-                  ? -2
-                  : id === 'thunder'
-                    ? -4
-                    : id === 'gravel'
-                      ? -2
-                      : -6;
-        next[id].intensity = Math.max(0, Math.min(100, targetStorm + offset));
-      }
-      return next;
-    });
+  const handleAuditionLayer = useCallback((layerId: SoundLayerId) => {
+    engineRef.current?.auditionLayer(layerId);
   }, []);
+
+  // Master Coast Intensity sweep (guides all active layers cleanly from 0% to 100%)
+  const handleMasterStormSweep = useCallback(
+    (targetIntensity: number) => {
+      setActivePresetId(null);
+      setLayers((prev) => {
+        const next = cloneMix(prev);
+        const enabledIds = LAYER_ORDER.filter((id) => next[id].enabled);
+        if (enabledIds.length === 0) {
+          next.waves.enabled = true;
+          next.waves.intensity = targetIntensity;
+          return next;
+        }
+        // Taper subtle per-layer spread smoothly to 0 near 0% and 100% endpoints
+        const spreadScale = Math.min(targetIntensity / 15, (100 - targetIntensity) / 15, 1);
+        for (const id of enabledIds) {
+          const offset =
+            id === 'waves'
+              ? 2
+              : id === 'wind'
+                ? 4
+                : id === 'rain'
+                  ? 0
+                  : id === 'puddles'
+                    ? -2
+                    : id === 'thunder'
+                      ? -4
+                      : id === 'gravel'
+                        ? -2
+                        : -6;
+          next[id].intensity = Math.max(
+            0,
+            Math.min(100, Math.round(targetIntensity + offset * spreadScale)),
+          );
+        }
+        return next;
+      });
+    },
+    [setActivePresetId, setLayers],
+  );
 
   const handleSelectPreset = useCallback(
     (preset: CoastalPreset) => {
@@ -486,7 +323,7 @@ export default function App() {
       engineRef.current?.setMix(cloned, 0.55);
       showToast(`Loaded ${preset.name}`);
     },
-    [showToast],
+    [setActivePresetId, setDrift, setLayers, showToast],
   );
 
   const handleSaveCustomPreset = useCallback(
@@ -504,7 +341,7 @@ export default function App() {
       setActivePresetId(created.id);
       showToast(`Saved "${name}"`);
     },
-    [layers, drift, weatherBand, showToast],
+    [layers, drift, weatherBand, setActivePresetId, setCustomPresets, showToast],
   );
 
   const handleDeleteCustomPreset = useCallback(
@@ -515,16 +352,14 @@ export default function App() {
       }
       showToast('Deleted custom mix');
     },
-    [activePresetId, showToast],
+    [activePresetId, setActivePresetId, setCustomPresets, showToast],
   );
 
   const cyclePreset = useCallback(
     (direction: 1 | -1) => {
       const idx = allPresets.findIndex((p) => p.id === activePresetId);
       const nextIdx =
-        idx === -1
-          ? 0
-          : (idx + direction + allPresets.length) % allPresets.length;
+        idx === -1 ? 0 : (idx + direction + allPresets.length) % allPresets.length;
       handleSelectPreset(allPresets[nextIdx]);
     },
     [allPresets, activePresetId, handleSelectPreset],
@@ -704,7 +539,7 @@ export default function App() {
                         style={{color: 'var(--accent)'}}
                       >
                         Sleep timer · {formatShortClock(timerRemainingSec)}
-                        {isFadingOut ? ' · Fading out' : ''}
+                        {!isPlaying ? ' · Paused' : isFadingOut ? ' · Fading out' : ''}
                       </p>
                     )}
                   </div>
@@ -782,7 +617,7 @@ export default function App() {
                   </button>
                 </div>
 
-                {/* Master Storminess & Master Volume Sliders */}
+                {/* Master Coast Intensity & Master Volume Sliders */}
                 <div className="space-y-2.5 pt-1">
                   <div>
                     <div className="flex items-center justify-between text-xs mb-0.5">
@@ -794,7 +629,7 @@ export default function App() {
                         Coast Intensity (All Active Layers)
                       </label>
                       <span className="font-mono-data" style={{color: 'var(--accent)'}}>
-                        {weatherBand} · {stormPct}%
+                        {weatherBand} · {masterIntensityPct}%
                       </span>
                     </div>
                     <input
@@ -803,10 +638,10 @@ export default function App() {
                       min={0}
                       max={100}
                       step={1}
-                      value={stormPct}
+                      value={masterIntensityPct}
                       onChange={(e) => handleMasterStormSweep(Number(e.target.value))}
                       className="coastal-slider"
-                      style={{'--slider-pct': `${stormPct}%`} as React.CSSProperties}
+                      style={{'--slider-pct': `${masterIntensityPct}%`} as React.CSSProperties}
                     />
                     <div
                       className="flex items-center justify-between text-[11px] -mt-2"
@@ -850,87 +685,87 @@ export default function App() {
               </div>
             </section>
 
-            {/* Desktop Utility Panel (Presets / Sleep & Display / Android APK) */}
-            <section
-              id="utility-deck"
-              className="hidden lg:block surface-panel rounded-3xl p-6"
-            >
-              <div className="grid grid-cols-3 gap-1.5 rounded-xl p-1 bg-black/20 mb-6">
-                <button
-                  type="button"
-                  onClick={() => setDesktopUtilityTab('presets')}
-                  className="min-h-[40px] rounded-lg text-xs font-medium transition-colors whitespace-nowrap cursor-pointer"
-                  style={{
-                    backgroundColor:
-                      desktopUtilityTab === 'presets' ? 'var(--surface-elevated)' : 'transparent',
-                    color:
-                      desktopUtilityTab === 'presets' ? 'var(--accent)' : 'var(--text-muted)',
-                  }}
-                >
-                  Presets
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setDesktopUtilityTab('timer')}
-                  className="min-h-[40px] rounded-lg text-xs font-medium transition-colors whitespace-nowrap cursor-pointer"
-                  style={{
-                    backgroundColor:
-                      desktopUtilityTab === 'timer' ? 'var(--surface-elevated)' : 'transparent',
-                    color: desktopUtilityTab === 'timer' ? 'var(--accent)' : 'var(--text-muted)',
-                  }}
-                >
-                  Sleep &amp; Display
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setDesktopUtilityTab('android')}
-                  className="min-h-[40px] rounded-lg text-xs font-medium transition-colors whitespace-nowrap cursor-pointer"
-                  style={{
-                    backgroundColor:
-                      desktopUtilityTab === 'android' ? 'var(--surface-elevated)' : 'transparent',
-                    color:
-                      desktopUtilityTab === 'android' ? 'var(--accent)' : 'var(--text-muted)',
-                  }}
-                >
-                  Android APK
-                </button>
-              </div>
+            {/* Desktop Utility Panel (mounted only on lg+ viewports to prevent duplicate DOM IDs) */}
+            {isDesktop && (
+              <section id="utility-deck" className="surface-panel rounded-3xl p-6">
+                <div className="grid grid-cols-3 gap-1.5 rounded-xl p-1 bg-black/20 mb-6">
+                  <button
+                    type="button"
+                    onClick={() => setDesktopUtilityTab('presets')}
+                    className="min-h-[40px] rounded-lg text-xs font-medium transition-colors whitespace-nowrap cursor-pointer"
+                    style={{
+                      backgroundColor:
+                        desktopUtilityTab === 'presets' ? 'var(--surface-elevated)' : 'transparent',
+                      color:
+                        desktopUtilityTab === 'presets' ? 'var(--accent)' : 'var(--text-muted)',
+                    }}
+                  >
+                    Presets
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDesktopUtilityTab('timer')}
+                    className="min-h-[40px] rounded-lg text-xs font-medium transition-colors whitespace-nowrap cursor-pointer"
+                    style={{
+                      backgroundColor:
+                        desktopUtilityTab === 'timer' ? 'var(--surface-elevated)' : 'transparent',
+                      color:
+                        desktopUtilityTab === 'timer' ? 'var(--accent)' : 'var(--text-muted)',
+                    }}
+                  >
+                    Sleep &amp; Display
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDesktopUtilityTab('android')}
+                    className="min-h-[40px] rounded-lg text-xs font-medium transition-colors whitespace-nowrap cursor-pointer"
+                    style={{
+                      backgroundColor:
+                        desktopUtilityTab === 'android' ? 'var(--surface-elevated)' : 'transparent',
+                      color:
+                        desktopUtilityTab === 'android' ? 'var(--accent)' : 'var(--text-muted)',
+                    }}
+                  >
+                    Android APK
+                  </button>
+                </div>
 
-              {desktopUtilityTab === 'presets' && (
-                <PresetsPanel
-                  builtInPresets={BUILT_IN_PRESETS}
-                  customPresets={customPresets}
-                  activePresetId={activePresetId}
-                  onSelectPreset={handleSelectPreset}
-                  onSaveCustomPreset={handleSaveCustomPreset}
-                  onDeleteCustomPreset={handleDeleteCustomPreset}
-                />
-              )}
+                {desktopUtilityTab === 'presets' && (
+                  <PresetsPanel
+                    builtInPresets={BUILT_IN_PRESETS}
+                    customPresets={customPresets}
+                    activePresetId={activePresetId}
+                    onSelectPreset={handleSelectPreset}
+                    onSaveCustomPreset={handleSaveCustomPreset}
+                    onDeleteCustomPreset={handleDeleteCustomPreset}
+                  />
+                )}
 
-              {desktopUtilityTab === 'timer' && (
-                <SleepTimerPanel
-                  timerRemainingSec={timerRemainingSec}
-                  timerTotalSec={timerTotalSec}
-                  isFadingOut={isFadingOut}
-                  onStartTimer={handleStartTimer}
-                  onExtendTimer={handleExtendTimer}
-                  onCancelTimer={handleCancelTimer}
-                  drift={drift}
-                  onDriftChange={setDrift}
-                  visuals={visuals}
-                  onVisualsChange={setVisuals}
-                  wakeLockEnabled={wakeLockEnabled}
-                  wakeLockSupported={wakeLockSupported}
-                  wakeLockActive={wakeLockActive}
-                  onWakeLockToggle={() => setWakeLockEnabled((v) => !v)}
-                />
-              )}
+                {desktopUtilityTab === 'timer' && (
+                  <SleepTimerPanel
+                    timerRemainingSec={timerRemainingSec}
+                    timerTotalSec={timerTotalSec}
+                    isFadingOut={isFadingOut}
+                    onStartTimer={handleStartTimer}
+                    onExtendTimer={handleExtendTimer}
+                    onCancelTimer={handleCancelTimer}
+                    drift={drift}
+                    onDriftChange={setDrift}
+                    visuals={visuals}
+                    onVisualsChange={setVisuals}
+                    wakeLockEnabled={wakeLockEnabled}
+                    wakeLockSupported={wakeLockSupported}
+                    wakeLockActive={wakeLockActive}
+                    onWakeLockToggle={() => setWakeLockEnabled((v) => !v)}
+                  />
+                )}
 
-              {desktopUtilityTab === 'android' && <AndroidApkPanel />}
-            </section>
+                {desktopUtilityTab === 'android' && <AndroidApkPanel />}
+              </section>
+            )}
           </div>
 
-          {/* RIGHT COLUMN: 7-Layer Coastal Sound Console (always visible on desktop; tab-switched on mobile) */}
+          {/* RIGHT COLUMN: 8-Layer Coastal Sound Console (always visible on desktop; tab-switched on mobile) */}
           <div className="lg:col-span-7">
             {/* Mixer View */}
             <section
@@ -939,13 +774,17 @@ export default function App() {
                 mobileTab === 'mixer' ? 'block' : 'hidden lg:block'
               }`}
             >
-              <div className="flex items-center justify-between gap-4 pb-4 border-b" style={{borderColor: 'var(--border-subtle)'}}>
+              <div
+                className="flex items-center justify-between gap-4 pb-4 border-b"
+                style={{borderColor: 'var(--border-subtle)'}}
+              >
                 <div>
                   <h2 className="font-display text-xl font-medium tracking-tight">
                     Coastal Sound Layers
                   </h2>
                   <p className="text-xs font-mono-data mt-0.5" style={{color: 'var(--text-muted)'}}>
-                    {activeLayerCount} of {LAYER_ORDER.length} active · Procedural non-repeating synthesis
+                    {activeLayerCount} of {LAYER_ORDER.length} active · Procedural non-repeating
+                    synthesis
                   </p>
                 </div>
                 <button
@@ -975,15 +814,15 @@ export default function App() {
                     onLevelChange={handleLevelChange}
                     onIntensityChange={handleIntensityChange}
                     onVariantChange={handleVariantChange}
-                    onAudition={(layerId) => engineRef.current?.auditionLayer(layerId)}
+                    onAudition={handleAuditionLayer}
                   />
                 ))}
               </div>
             </section>
 
-            {/* Mobile-Only Tab Panels (Presets, Sleep & Display, Android APK) */}
-            {mobileTab === 'presets' && (
-              <section className="lg:hidden surface-panel rounded-3xl p-5">
+            {/* Mobile-Only Tab Panels (mounted only on < lg viewports) */}
+            {!isDesktop && mobileTab === 'presets' && (
+              <section className="surface-panel rounded-3xl p-5">
                 <PresetsPanel
                   builtInPresets={BUILT_IN_PRESETS}
                   customPresets={customPresets}
@@ -998,8 +837,8 @@ export default function App() {
               </section>
             )}
 
-            {mobileTab === 'timer' && (
-              <section className="lg:hidden surface-panel rounded-3xl p-5">
+            {!isDesktop && mobileTab === 'timer' && (
+              <section className="surface-panel rounded-3xl p-5">
                 <SleepTimerPanel
                   timerRemainingSec={timerRemainingSec}
                   timerTotalSec={timerTotalSec}
@@ -1019,8 +858,8 @@ export default function App() {
               </section>
             )}
 
-            {mobileTab === 'android' && (
-              <section className="lg:hidden surface-panel rounded-3xl p-5">
+            {!isDesktop && mobileTab === 'android' && (
+              <section className="surface-panel rounded-3xl p-5">
                 <AndroidApkPanel />
               </section>
             )}
@@ -1028,7 +867,7 @@ export default function App() {
         </div>
       </main>
 
-      {/* Mobile Fixed Bottom Navigation Bar (keeps aggregate sticky chrome <= 15% of viewport) */}
+      {/* Mobile Fixed Bottom Navigation Bar */}
       <nav
         aria-label="Mobile navigation"
         className="fixed bottom-0 left-0 right-0 z-30 border-t backdrop-blur-md lg:hidden pb-safe"

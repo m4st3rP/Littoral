@@ -1,0 +1,62 @@
+/**
+ * Pure, unit-testable physical DSP helper functions shared across AudioWorklets and buffer builders.
+ */
+
+/**
+ * Selfridge et al. (2016/2017) piecewise empirical Strouhal relation S(Re) = lambda + tau / sqrt(Re).
+ */
+export function strouhalNumber(Re: number): number {
+  if (Re < 47) return 0.115;
+  if (Re < 180) return 0.2684 - 1.0356 / Math.sqrt(Re);
+  if (Re < 230) return 0.2437 - 0.8607 / Math.sqrt(Re);
+  if (Re < 240) return 0.4291 - 3.6735 / Math.sqrt(Re);
+  if (Re < 360) return 0.2492 - 0.8861 / Math.sqrt(Re);
+  if (Re < 1300) return 0.2257 - 0.4402 / Math.sqrt(Re);
+  if (Re < 5000) return 0.204 + 0.3364 / Math.sqrt(Re);
+  if (Re < 200000) return 0.1776 + 2.2023 / Math.sqrt(Re);
+  if (Re < 1000000) return Math.min(0.45, Math.max(0.18, 0.576 - 175.956 / Math.sqrt(Re)));
+  return 0.2;
+}
+
+/**
+ * Faust pm.modeFilter float32-safe pole radius: 1 - r = 2*t/(1+t), t = tanh(u/2).
+ * Guarantees strictly stable resonator decay (0 < r < 1) even at long T60 values.
+ */
+export function computeModePoleRadius(t60Seconds: number, sr: number, dampingMultiplier = 1): number {
+  const ln1000 = 6.90775527898;
+  const safeT60 = Math.max(0.05, t60Seconds);
+  const safeSr = Math.max(8000, sr);
+  const u = (ln1000 / (safeT60 * safeSr)) * Math.max(0.1, dampingMultiplier);
+  const t = Math.tanh(u * 0.5);
+  return 1.0 - (2.0 * t) / (1.0 + t);
+}
+
+/**
+ * Equal-power cosine/sine crossfade of loop boundaries to eliminate clicks in looping noise buffers.
+ */
+export function crossfadeLoopEdges(data: Float32Array, fadeSamples: number): void {
+  const n = data.length;
+  const f = Math.min(fadeSamples, Math.floor(n / 4));
+  for (let i = 0; i < f; i++) {
+    const t = i / f;
+    const startSample = data[i];
+    const endSample = data[n - f + i];
+    data[i] =
+      endSample * Math.cos(t * Math.PI * 0.5) + startSample * Math.sin(t * Math.PI * 0.5);
+  }
+}
+
+export function createBrassCurves(curveLen = 1024): {
+  brassCurve: Float32Array<ArrayBuffer>;
+  hornCurve: Float32Array<ArrayBuffer>;
+} {
+  const brassCurve = new Float32Array(new ArrayBuffer(curveLen * 4));
+  const hornCurve = new Float32Array(new ArrayBuffer(curveLen * 4));
+  const dcBias = Math.tanh(2.55 * 0.14);
+  for (let i = 0; i < curveLen; i++) {
+    const x = (i * 2) / curveLen - 1;
+    brassCurve[i] = Math.tanh(x * 2.15) * 0.92;
+    hornCurve[i] = (Math.tanh(2.55 * (x + 0.14)) - dcBias) * 0.88;
+  }
+  return {brassCurve, hornCurve};
+}

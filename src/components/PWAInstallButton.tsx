@@ -14,7 +14,7 @@ export const PWAInstallButton: React.FC = () => {
     return (
       <button
         type="button"
-        onClick={install}
+        onClick={() => void install()}
         className="inline-flex min-h-[40px] items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold transition-transform active:scale-[0.98] whitespace-nowrap shrink-0 cursor-pointer"
         style={{
           backgroundColor: 'var(--accent)',

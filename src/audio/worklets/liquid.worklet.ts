@@ -1,97 +1,85 @@
 /**
- * Self-contained AudioWorkletProcessor code for physically grounded liquid synthesis:
- * - Output 0: Low-density Original Velvet Noise (300-950 pulses/s) for high-kurtosis wave foam fizz
+ * Typed AudioWorkletProcessor ('littoral-liquid-processor') for physically grounded liquid synthesis:
+ * - Output 0: Smooth high-density Velvet Noise sea foam fizz
  * - Output 1: Bounded 20-voice van den Doel rising-pitch Minnaert bubble pool for breaking surf & swash
  * - Output 2: Hansen width-extended sparse grit noise (mid-field "boiling" anti-wind rain bridge)
  * - Output 3: Ultra-smooth stereo Velvet (2200 pps) + Paul Kellet 6-state pink noise for far rain sheet
- * - Output 4: Bounded 28-voice van den Doel Minnaert puddle bubbles + Liu et al. dipole impact clicks
- *
- * Uses independent L/R xorshift32 PRNGs (IACC ~ 0), zero per-frame allocations,
- * and exact sample-by-sample phase integration for rising-pitch bubble chirps.
+ * - Output 4: Bounded 48-voice van den Doel Minnaert puddle bubbles + Liu et al. dipole impact clicks
  */
-export const LIQUID_WORKLET_CODE = `
+
 class LittoralLiquidProcessor extends AudioWorkletProcessor {
-  static get parameterDescriptors() {
+  static get parameterDescriptors(): AudioParamDescriptor[] {
     return [
-      { name: 'foamDensity', defaultValue: 1850, minValue: 1200, maxValue: 3200, automationRate: 'k-rate' },
-      { name: 'waveBubbleRate', defaultValue: 0, minValue: 0, maxValue: 90, automationRate: 'k-rate' },
-      { name: 'waveBubbleGain', defaultValue: 0, minValue: 0, maxValue: 1.5, automationRate: 'k-rate' },
-      { name: 'rainSparseRate', defaultValue: 220, minValue: 40, maxValue: 1200, automationRate: 'k-rate' },
-      { name: 'rainGrit', defaultValue: 0.58, minValue: 0.35, maxValue: 0.9, automationRate: 'k-rate' },
-      { name: 'rainBubbleRate', defaultValue: 0, minValue: 0, maxValue: 120, automationRate: 'k-rate' },
-      { name: 'rainBubbleGain', defaultValue: 0, minValue: 0, maxValue: 1.5, automationRate: 'k-rate' },
-      { name: 'rainIntensity', defaultValue: 0.35, minValue: 0, maxValue: 1, automationRate: 'k-rate' },
-      { name: 'windSuppress', defaultValue: 0, minValue: 0, maxValue: 1, automationRate: 'k-rate' },
+      {name: 'foamDensity', defaultValue: 1850, minValue: 1200, maxValue: 3200, automationRate: 'k-rate'},
+      {name: 'waveBubbleRate', defaultValue: 0, minValue: 0, maxValue: 90, automationRate: 'k-rate'},
+      {name: 'waveBubbleGain', defaultValue: 0, minValue: 0, maxValue: 1.5, automationRate: 'k-rate'},
+      {name: 'rainSparseRate', defaultValue: 220, minValue: 40, maxValue: 1200, automationRate: 'k-rate'},
+      {name: 'rainGrit', defaultValue: 0.58, minValue: 0.35, maxValue: 0.9, automationRate: 'k-rate'},
+      {name: 'rainBubbleRate', defaultValue: 0, minValue: 0, maxValue: 120, automationRate: 'k-rate'},
+      {name: 'rainBubbleGain', defaultValue: 0, minValue: 0, maxValue: 1.5, automationRate: 'k-rate'},
+      {name: 'rainIntensity', defaultValue: 0.35, minValue: 0, maxValue: 1, automationRate: 'k-rate'},
+      {name: 'windSuppress', defaultValue: 0, minValue: 0, maxValue: 1, automationRate: 'k-rate'},
     ];
   }
 
-  constructor() {
-    super();
-    // Independent PRNG states for uncorrelated stereo channels
-    this.seedL = 0x9e3779b9;
-    this.seedR = 0x85ebca6b;
-    this.seedE = 0xc2b2ae35;
+  private seedL = 0x9e3779b9;
+  private seedR = 0x85ebca6b;
+  private seedE = 0xc2b2ae35;
 
-    // Output 0: Smooth high-density Velvet Sea-Foam state (L & R, above 1554 pps smoothness threshold)
-    this.foamCountL = 0;
-    this.foamImpulseL = 6;
-    this.foamSignL = 1;
-    this.foamLpL = 0;
-    this.foamCountR = 0;
-    this.foamImpulseR = 11;
-    this.foamSignR = -1;
-    this.foamLpR = 0;
+  private foamCountL = 0;
+  private foamImpulseL = 6;
+  private foamSignL = 1;
+  private foamLpL = 0;
+  private foamCountR = 0;
+  private foamImpulseR = 11;
+  private foamSignR = -1;
+  private foamLpR = 0;
 
-    // Output 2: Width-extended Sparse Grit Noise state (L & R, windowed bursts)
-    this.sparseRemL = 0;
-    this.sparseLenL = 1;
-    this.sparseAmpL = 0;
-    this.sparseRemR = 0;
-    this.sparseLenR = 1;
-    this.sparseAmpR = 0;
+  private sparseRemL = 0;
+  private sparseLenL = 1;
+  private sparseAmpL = 0;
+  private sparseRemR = 0;
+  private sparseLenR = 1;
+  private sparseAmpR = 0;
 
-    // Output 3: Smooth 2200 pps Velvet + Paul Kellet 6-state Stereo Pink Noise
-    this.sheetCountL = 0;
-    this.sheetImpulseL = 4;
-    this.sheetSignL = 1;
-    this.sheetCountR = 0;
-    this.sheetImpulseR = 9;
-    this.sheetSignR = -1;
-    this.pkL = new Float32Array(7);
-    this.pkR = new Float32Array(7);
+  private sheetCountL = 0;
+  private sheetImpulseL = 4;
+  private sheetSignL = 1;
+  private sheetCountR = 0;
+  private sheetImpulseR = 9;
+  private sheetSignR = -1;
+  private readonly pkL = new Float32Array(7);
+  private readonly pkR = new Float32Array(7);
 
-    // Output 1: Wave Minnaert Bubble Pool (20 voices)
-    this.wavePoolSize = 20;
-    this.wActive = new Uint8Array(this.wavePoolSize);
-    this.wPhase = new Float64Array(this.wavePoolSize);
-    this.wF0 = new Float32Array(this.wavePoolSize);
-    this.wD = new Float32Array(this.wavePoolSize);
-    this.wXi = new Float32Array(this.wavePoolSize);
-    this.wT = new Float32Array(this.wavePoolSize);
-    this.wEnv = new Float32Array(this.wavePoolSize);
-    this.wDecay = new Float32Array(this.wavePoolSize);
-    this.wGainL = new Float32Array(this.wavePoolSize);
-    this.wGainR = new Float32Array(this.wavePoolSize);
+  private readonly wavePoolSize = 20;
+  private readonly wActive = new Uint8Array(20);
+  private readonly wPhase = new Float64Array(20);
+  private readonly wF0 = new Float32Array(20);
+  private readonly wD = new Float32Array(20);
+  private readonly wXi = new Float32Array(20);
+  private readonly wT = new Float32Array(20);
+  private readonly wEnv = new Float32Array(20);
+  private readonly wDecay = new Float32Array(20);
+  private readonly wGainL = new Float32Array(20);
+  private readonly wGainR = new Float32Array(20);
 
-    // Output 4: Rain Puddle Minnaert Bubble + Dipole Click Pool (48 voices so heavy rain never saturates)
-    this.rainPoolSize = 48;
-    this.rActive = new Uint8Array(this.rainPoolSize);
-    this.rPhase = new Float64Array(this.rainPoolSize);
-    this.rF0 = new Float32Array(this.rainPoolSize);
-    this.rD = new Float32Array(this.rainPoolSize);
-    this.rXi = new Float32Array(this.rainPoolSize);
-    this.rT = new Float32Array(this.rainPoolSize);
-    this.rEnv = new Float32Array(this.rainPoolSize);
-    this.rDecay = new Float32Array(this.rainPoolSize);
-    this.rGainL = new Float32Array(this.rainPoolSize);
-    this.rGainR = new Float32Array(this.rainPoolSize);
-    this.rClickPhase = new Float64Array(this.rainPoolSize);
-    this.rClickOmega = new Float32Array(this.rainPoolSize);
-    this.rClickEnv = new Float32Array(this.rainPoolSize);
-    this.rClickDecay = new Float32Array(this.rainPoolSize);
-  }
+  private readonly rainPoolSize = 48;
+  private readonly rActive = new Uint8Array(48);
+  private readonly rPhase = new Float64Array(48);
+  private readonly rF0 = new Float32Array(48);
+  private readonly rD = new Float32Array(48);
+  private readonly rXi = new Float32Array(48);
+  private readonly rT = new Float32Array(48);
+  private readonly rEnv = new Float32Array(48);
+  private readonly rDecay = new Float32Array(48);
+  private readonly rGainL = new Float32Array(48);
+  private readonly rGainR = new Float32Array(48);
+  private readonly rClickPhase = new Float64Array(48);
+  private readonly rClickOmega = new Float32Array(48);
+  private readonly rClickEnv = new Float32Array(48);
+  private readonly rClickDecay = new Float32Array(48);
 
-  randL() {
+  private randL(): number {
     let x = this.seedL | 0;
     x ^= x << 13;
     x ^= x >>> 17;
@@ -100,7 +88,7 @@ class LittoralLiquidProcessor extends AudioWorkletProcessor {
     return ((x >>> 0) + 0.5) / 4294967296;
   }
 
-  randR() {
+  private randR(): number {
     let x = this.seedR | 0;
     x ^= x << 13;
     x ^= x >>> 17;
@@ -109,7 +97,7 @@ class LittoralLiquidProcessor extends AudioWorkletProcessor {
     return ((x >>> 0) + 0.5) / 4294967296;
   }
 
-  randE() {
+  private randE(): number {
     let x = this.seedE | 0;
     x ^= x << 13;
     x ^= x >>> 17;
@@ -118,19 +106,19 @@ class LittoralLiquidProcessor extends AudioWorkletProcessor {
     return ((x >>> 0) + 0.5) / 4294967296;
   }
 
-  kelletPink(white, s) {
+  private kelletPink(white: number, s: Float32Array): number {
     s[0] = 0.99886 * s[0] + white * 0.0555179;
     s[1] = 0.99332 * s[1] + white * 0.0750759;
-    s[2] = 0.96900 * s[2] + white * 0.1538520;
-    s[3] = 0.86650 * s[3] + white * 0.3104856;
-    s[4] = 0.55000 * s[4] + white * 0.5329522;
-    s[5] = -0.7616 * s[5] - white * 0.0168980;
+    s[2] = 0.969 * s[2] + white * 0.153852;
+    s[3] = 0.8665 * s[3] + white * 0.3104856;
+    s[4] = 0.55 * s[4] + white * 0.5329522;
+    s[5] = -0.7616 * s[5] - white * 0.016898;
     const out = (s[0] + s[1] + s[2] + s[3] + s[4] + s[5] + s[6] + white * 0.5362) * 0.11;
     s[6] = white * 0.115926;
     return out;
   }
 
-  pickFreeVoice(activeArr, envArr, size) {
+  private pickFreeVoice(activeArr: Uint8Array, envArr: Float32Array, size: number): number {
     let quietIdx = 0;
     let minEnv = 999;
     for (let i = 0; i < size; i++) {
@@ -140,17 +128,15 @@ class LittoralLiquidProcessor extends AudioWorkletProcessor {
         quietIdx = i;
       }
     }
-    // Reuse the quietest voice cleanly (paired with smooth onset ramp so it never stalls or clicks)
     return quietIdx;
   }
 
-  spawnWaveBubble(dt) {
+  private spawnWaveBubble(dt: number): void {
     const idx = this.pickFreeVoice(this.wActive, this.wEnv, this.wavePoolSize);
 
-    // Warm submerged surf bubbles (r = 1.1mm..5.5mm -> 545Hz..2720Hz, zero high-pitched clicks)
     const rMin = 0.0011;
     const rMax = 0.0055;
-    const p = -1.2; // gamma = 2.2
+    const p = -1.2;
     const u = this.randE();
     const r = Math.pow(Math.pow(rMin, p) + u * (Math.pow(rMax, p) - Math.pow(rMin, p)), 1 / p);
 
@@ -173,13 +159,12 @@ class LittoralLiquidProcessor extends AudioWorkletProcessor {
     this.wGainR[idx] = Math.sin(theta);
   }
 
-  spawnRainBubble(dt, rainIntensity, windSuppress) {
+  private spawnRainBubble(dt: number, rainIntensity: number, windSuppress: number): void {
     const idx = this.pickFreeVoice(this.rActive, this.rEnv, this.rainPoolSize);
 
-    // Marshall-Palmer drop-size shift + physical wind suppression of fragile high-frequency bubbles
     const gamma = 5.4 - rainIntensity * 1.65 - windSuppress * 0.8;
     const rMin = 0.00042 + windSuppress * 0.00045;
-    const rMax = 0.0032 + rainIntensity * 0.0030;
+    const rMax = 0.0032 + rainIntensity * 0.003;
     const p = 1.0 - gamma;
     const u = this.randE();
     const r = Math.pow(Math.pow(rMin, p) + u * (Math.pow(rMax, p) - Math.pow(rMin, p)), 1 / p);
@@ -210,7 +195,11 @@ class LittoralLiquidProcessor extends AudioWorkletProcessor {
     this.rClickDecay[idx] = Math.exp(-betaClick * dt);
   }
 
-  process(_inputs, outputs, parameters) {
+  process(
+    _inputs: Float32Array[][],
+    outputs: Float32Array[][],
+    parameters: Record<string, Float32Array>,
+  ): boolean {
     const outFoam = outputs[0];
     const outWaveBub = outputs[1];
     const outRainSparse = outputs[2];
@@ -239,19 +228,19 @@ class LittoralLiquidProcessor extends AudioWorkletProcessor {
     const rainIntensity = parameters.rainIntensity[0];
     const windSuppress = parameters.windSuppress[0];
 
-    const fL = outFoam && outFoam[0];
-    const fR = outFoam && outFoam[1];
-    const wbL = outWaveBub && outWaveBub[0];
-    const wbR = outWaveBub && outWaveBub[1];
-    const rsL = outRainSparse && outRainSparse[0];
-    const rsR = outRainSparse && outRainSparse[1];
-    const shL = outRainSheet && outRainSheet[0];
-    const shR = outRainSheet && outRainSheet[1];
-    const rbL = outRainBub && outRainBub[0];
-    const rbR = outRainBub && outRainBub[1];
+    const fL = outFoam?.[0];
+    const fR = outFoam?.[1];
+    const wbL = outWaveBub?.[0];
+    const wbR = outWaveBub?.[1];
+    const rsL = outRainSparse?.[0];
+    const rsR = outRainSparse?.[1];
+    const shL = outRainSheet?.[0];
+    const shR = outRainSheet?.[1];
+    const rbL = outRainBub?.[0];
+    const rbR = outRainBub?.[1];
 
     for (let i = 0; i < n; i++) {
-      // --- Output 0: Smooth high-density Velvet Sea-Foam (1650-2800 pps + gentle 1-pole de-click) ---
+      // Output 0: Smooth high-density Velvet Sea-Foam
       let rawFL = 0;
       if (this.foamCountL === this.foamImpulseL) {
         rawFL = this.foamSignL * (0.24 + 0.14 * this.randL());
@@ -279,18 +268,18 @@ class LittoralLiquidProcessor extends AudioWorkletProcessor {
       if (fL) fL[i] = this.foamLpL;
       if (fR) fR[i] = this.foamLpR;
 
-      // --- Output 2: Hansen Width-Extended Sparse Grit Noise (windowed micro-bursts for organic rain) ---
+      // Output 2: Hansen Width-Extended Sparse Grit Noise
       let spL = 0;
       if (this.sparseRemL <= 0 && this.randL() < sparseProb) {
         const len = 3 + Math.floor(this.randL() * 5);
         this.sparseLenL = len;
         this.sparseRemL = len;
         const rawA = this.randL();
-        this.sparseAmpL = (0.18 + 0.52 * rawA * rawA);
+        this.sparseAmpL = 0.18 + 0.52 * rawA * rawA;
       }
       if (this.sparseRemL > 0) {
         const w = this.randL() * 2 - 1;
-        const edge = (this.sparseRemL === this.sparseLenL || this.sparseRemL === 1) ? 0.5 : 1.0;
+        const edge = this.sparseRemL === this.sparseLenL || this.sparseRemL === 1 ? 0.5 : 1.0;
         spL = (w < 0 ? -1 : 1) * Math.pow(Math.abs(w), grit) * this.sparseAmpL * edge;
         this.sparseRemL--;
       }
@@ -301,18 +290,18 @@ class LittoralLiquidProcessor extends AudioWorkletProcessor {
         this.sparseLenR = len;
         this.sparseRemR = len;
         const rawA = this.randR();
-        this.sparseAmpR = (0.18 + 0.52 * rawA * rawA);
+        this.sparseAmpR = 0.18 + 0.52 * rawA * rawA;
       }
       if (this.sparseRemR > 0) {
         const w = this.randR() * 2 - 1;
-        const edge = (this.sparseRemR === this.sparseLenR || this.sparseRemR === 1) ? 0.5 : 1.0;
+        const edge = this.sparseRemR === this.sparseLenR || this.sparseRemR === 1 ? 0.5 : 1.0;
         spR = (w < 0 ? -1 : 1) * Math.pow(Math.abs(w), grit) * this.sparseAmpR * edge;
         this.sparseRemR--;
       }
       if (rsL) rsL[i] = spL;
       if (rsR) rsR[i] = spR;
 
-      // --- Output 3: Smooth 2200 pps Stereo Velvet + Kellet Pink Far Rain Sheet ---
+      // Output 3: Smooth 2200 pps Stereo Velvet + Kellet Pink Far Rain Sheet
       let velL = 0;
       if (this.sheetCountL === this.sheetImpulseL) velL = this.sheetSignL * 0.34;
       this.sheetCountL++;
@@ -336,7 +325,7 @@ class LittoralLiquidProcessor extends AudioWorkletProcessor {
       if (shL) shL[i] = pinkL * 0.78 + velL * 0.28;
       if (shR) shR[i] = pinkR * 0.78 + velR * 0.28;
 
-      // --- Output 1: Wave van den Doel Minnaert Bubble Pool ---
+      // Output 1: Wave Minnaert Bubble Pool
       if (waveBubProb > 0 && waveBubGain > 0.001 && this.randE() < waveBubProb) {
         this.spawnWaveBubble(dt);
       }
@@ -363,7 +352,7 @@ class LittoralLiquidProcessor extends AudioWorkletProcessor {
       if (wbL) wbL[i] = sumWL * waveBubGain;
       if (wbR) wbR[i] = sumWR * waveBubGain;
 
-      // --- Output 4: Rain Puddle Minnaert Bubble + Dipole Impact Pool ---
+      // Output 4: Rain Puddle Minnaert Bubble + Dipole Impact Pool
       if (rainBubProb > 0 && rainBubGain > 0.001 && this.randE() < rainBubProb) {
         this.spawnRainBubble(dt, rainIntensity, windSuppress);
       }
@@ -404,69 +393,3 @@ class LittoralLiquidProcessor extends AudioWorkletProcessor {
 }
 
 registerProcessor('littoral-liquid-processor', LittoralLiquidProcessor);
-`;
-
-/**
- * Generates a smooth uncorrelated stereo Velvet Noise AudioBuffer
- * as an automatic fallback when AudioWorklet is unavailable.
- */
-export function createVelvetNoiseBuffer(
-  ctx: AudioContext,
-  seconds: number,
-  densityPps: number,
-): AudioBuffer {
-  const sr = ctx.sampleRate;
-  const length = Math.floor(sr * seconds);
-  const buffer = ctx.createBuffer(2, length, sr);
-  const td = Math.max(8, Math.floor(sr / Math.max(1650, densityPps)));
-
-  for (let ch = 0; ch < 2; ch++) {
-    const data = buffer.getChannelData(ch);
-    let lp = 0;
-    for (let grid = 0; grid + td < length; grid += td) {
-      const idx = grid + Math.floor(Math.random() * td);
-      const sign = Math.random() < 0.5 ? -1 : 1;
-      data[idx] = sign * 0.3;
-    }
-    for (let i = 0; i < length; i++) {
-      lp += 0.32 * (data[i] - lp);
-      data[i] = lp;
-    }
-  }
-  return buffer;
-}
-
-/**
- * Generates an uncorrelated stereo Hansen width-extended sparse grit noise buffer
- * as an automatic fallback for the anti-wind mid-field rain bridge.
- */
-export function createSparseGritNoiseBuffer(
-  ctx: AudioContext,
-  seconds: number,
-  rateHz: number,
-  grit = 0.54,
-): AudioBuffer {
-  const sr = ctx.sampleRate;
-  const length = Math.floor(sr * seconds);
-  const buffer = ctx.createBuffer(2, length, sr);
-  const prob = Math.min(0.15, rateHz / sr);
-
-  for (let ch = 0; ch < 2; ch++) {
-    const data = buffer.getChannelData(ch);
-    let rem = 0;
-    let amp = 0;
-    for (let i = 0; i < length; i++) {
-      if (rem <= 0 && Math.random() < prob) {
-        rem = 2 + Math.floor(Math.random() * 5);
-        const a = Math.random();
-        amp = 0.25 + 0.75 * a * a;
-      }
-      if (rem > 0) {
-        const w = Math.random() * 2 - 1;
-        data[i] = Math.sign(w) * Math.pow(Math.abs(w), grit) * amp;
-        rem--;
-      }
-    }
-  }
-  return buffer;
-}

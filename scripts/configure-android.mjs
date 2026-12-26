@@ -34,7 +34,7 @@ if (fs.existsSync(appGradlePath)) {
   let gradle = fs.readFileSync(appGradlePath, 'utf8');
   if (!gradle.includes('androidx.media:media:')) {
     const updated = gradle.replace(
-      /dependencies\s*\{/,
+      /^dependencies\s*\{/m,
       'dependencies {\n    implementation "androidx.media:media:1.7.0"',
     );
     if (updated === gradle) {
@@ -81,6 +81,14 @@ if (fs.existsSync(manifestPath)) {
     manifest = manifest.replace(/<\/application>/, `${serviceXml}    </application>`);
   }
 
+  if (!manifest.includes('LittoralMediaControlReceiver')) {
+    const receiverXml = `        <receiver
+            android:name=".LittoralMediaControlReceiver"
+            android:exported="false" />
+`;
+    manifest = manifest.replace(/<\/application>/, `${receiverXml}    </application>`);
+  }
+
   fs.writeFileSync(manifestPath, manifest, 'utf8');
   console.log('Patched AndroidManifest.xml with mediaPlayback foreground service & permissions.');
 }
@@ -100,7 +108,6 @@ if (fs.existsSync(stylesPath)) {
         <item name="android:statusBarColor">#08131c</item>
         <item name="android:navigationBarColor">#08131c</item>
         <item name="android:windowLightStatusBar">false</item>
-        <item name="android:windowOptOutEdgeToEdgeEnforcement" tools:ignore="NewApi">true</item>
     </style>
 
     <style name="AppTheme.NoActionBar" parent="Theme.AppCompat.DayNight.NoActionBar">
@@ -113,7 +120,6 @@ if (fs.existsSync(stylesPath)) {
         <item name="android:statusBarColor">#08131c</item>
         <item name="android:navigationBarColor">#08131c</item>
         <item name="android:windowLightStatusBar">false</item>
-        <item name="android:windowOptOutEdgeToEdgeEnforcement" tools:ignore="NewApi">true</item>
     </style>
 
     <style name="AppTheme.NoActionBarLaunch" parent="Theme.SplashScreen">

@@ -345,6 +345,7 @@ export function getWeatherBand(value: number): 'Calm' | 'Moderate' | 'Stormy' {
 export function computeStormIndex(layers: LayerMixMap): number {
   let weightedSum = 0;
   let totalWeight = 0;
+  let calmPull = 0;
 
   for (const id of LAYER_ORDER) {
     const layer = layers[id];
@@ -354,7 +355,8 @@ export function computeStormIndex(layers: LayerMixMap): number {
     const intensityNorm = layer.intensity / 100;
 
     if (desc.stormWeight < 0) {
-      weightedSum += Math.max(0, (1 - intensityNorm) * -0.15 * levelFactor);
+      // Calm birds gently pull perceived storminess lower
+      calmPull += (1 - intensityNorm) * Math.abs(desc.stormWeight) * 0.6 * levelFactor;
       continue;
     }
 
@@ -364,6 +366,21 @@ export function computeStormIndex(layers: LayerMixMap): number {
     totalWeight += contributionWeight;
   }
 
-  if (totalWeight <= 0.001) return 0.15;
-  return Math.max(0, Math.min(1, weightedSum / totalWeight));
+  if (totalWeight <= 0.001) {
+    return Math.max(0.05, Math.min(1, 0.15 - calmPull * 0.5));
+  }
+  return Math.max(0, Math.min(1, weightedSum / totalWeight - calmPull));
+}
+
+export function computeMasterIntensityPct(layers: LayerMixMap): number {
+  let sum = 0;
+  let count = 0;
+  for (const id of LAYER_ORDER) {
+    const layer = layers[id];
+    if (!layer.enabled) continue;
+    sum += layer.intensity;
+    count++;
+  }
+  if (count === 0) return Math.round(layers.waves.intensity);
+  return Math.max(0, Math.min(100, Math.round(sum / count)));
 }

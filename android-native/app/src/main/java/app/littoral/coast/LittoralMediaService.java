@@ -44,10 +44,10 @@ public class LittoralMediaService extends Service {
     public static final String ACTION_PAUSE_STATE = "app.littoral.coast.action.PAUSE_STATE";
     public static final String ACTION_STOP = "app.littoral.coast.action.STOP";
 
-    private static final String ACTION_CTRL_PLAY_PAUSE = "app.littoral.coast.ctrl.PLAY_PAUSE";
-    private static final String ACTION_CTRL_NEXT = "app.littoral.coast.ctrl.NEXT";
-    private static final String ACTION_CTRL_PREV = "app.littoral.coast.ctrl.PREV";
-    private static final String ACTION_CTRL_DISMISS = "app.littoral.coast.ctrl.DISMISS";
+    public static final String ACTION_CTRL_PLAY_PAUSE = "app.littoral.coast.ctrl.PLAY_PAUSE";
+    public static final String ACTION_CTRL_NEXT = "app.littoral.coast.ctrl.NEXT";
+    public static final String ACTION_CTRL_PREV = "app.littoral.coast.ctrl.PREV";
+    public static final String ACTION_CTRL_DISMISS = "app.littoral.coast.ctrl.DISMISS";
 
     public static final String EXTRA_TITLE = "title";
     public static final String EXTRA_SUBTITLE = "subtitle";
@@ -60,10 +60,22 @@ public class LittoralMediaService extends Service {
     private Bitmap artworkBitmap;
     private boolean isForeground = false;
     private boolean noisyReceiverRegistered = false;
+    private boolean pausedByTransientFocus = false;
 
     private final AudioManager.OnAudioFocusChangeListener focusChangeListener = focusChange -> {
         if (focusChange == AudioManager.AUDIOFOCUS_LOSS) {
+            pausedByTransientFocus = false;
             LittoralMediaState.dispatchAction("pause");
+        } else if (focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
+            if (LittoralMediaState.isPlaying()) {
+                pausedByTransientFocus = true;
+                LittoralMediaState.dispatchAction("pause");
+            }
+        } else if (focusChange == AudioManager.AUDIOFOCUS_GAIN) {
+            if (pausedByTransientFocus) {
+                pausedByTransientFocus = false;
+                LittoralMediaState.dispatchAction("play");
+            }
         }
     };
 
@@ -167,12 +179,15 @@ public class LittoralMediaService extends Service {
                 syncMediaSession(playing);
 
                 if (playing) {
+                    pausedByTransientFocus = false;
                     requestAudioFocus();
                     acquireWakeLock();
                     promoteToForeground(buildNotification(true));
                 } else {
                     releaseWakeLock();
-                    abandonAudioFocus();
+                    if (!pausedByTransientFocus) {
+                        abandonAudioFocus();
+                    }
                     if (isForeground) {
                         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_DETACH);
                         isForeground = false;
@@ -231,10 +246,10 @@ public class LittoralMediaService extends Service {
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
         );
 
-        PendingIntent prevIntent = createServicePendingIntent(ACTION_CTRL_PREV, 1);
-        PendingIntent playPauseIntent = createServicePendingIntent(ACTION_CTRL_PLAY_PAUSE, 2);
-        PendingIntent nextIntent = createServicePendingIntent(ACTION_CTRL_NEXT, 3);
-        PendingIntent dismissIntent = createServicePendingIntent(ACTION_CTRL_DISMISS, 4);
+        PendingIntent prevIntent = createControlPendingIntent(ACTION_CTRL_PREV, 1);
+        PendingIntent playPauseIntent = createControlPendingIntent(ACTION_CTRL_PLAY_PAUSE, 2);
+        PendingIntent nextIntent = createControlPendingIntent(ACTION_CTRL_NEXT, 3);
+        PendingIntent dismissIntent = createControlPendingIntent(ACTION_CTRL_DISMISS, 4);
 
         int playPauseIcon = isPlaying
                 ? android.R.drawable.ic_media_pause
@@ -268,10 +283,10 @@ public class LittoralMediaService extends Service {
         return builder.build();
     }
 
-    private PendingIntent createServicePendingIntent(String action, int requestCode) {
-        Intent intent = new Intent(this, LittoralMediaService.class);
+    private PendingIntent createControlPendingIntent(String action, int requestCode) {
+        Intent intent = new Intent(this, LittoralMediaControlReceiver.class);
         intent.setAction(action);
-        return PendingIntent.getService(
+        return PendingIntent.getBroadcast(
                 this,
                 requestCode,
                 intent,
