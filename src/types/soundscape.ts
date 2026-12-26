@@ -1,6 +1,7 @@
 export type SoundLayerId =
   | 'waves'
   | 'rain'
+  | 'puddles'
   | 'wind'
   | 'thunder'
   | 'birds'

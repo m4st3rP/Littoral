@@ -69,9 +69,15 @@ export class CoastalAudioEngine {
     boilingGain: GainNode;
     boilingHp: BiquadFilterNode;
     boilingLp: BiquadFilterNode;
-    bubbleGain: GainNode;
     woodInput: GainNode;
     woodOutGain: GainNode;
+  } | null = null;
+
+  private puddlesNodes: {
+    outGain: GainNode;
+    bubbleGain: GainNode;
+    bubbleHp: BiquadFilterNode;
+    bubbleLp: BiquadFilterNode;
   } | null = null;
 
   private windNodes: {
@@ -87,10 +93,10 @@ export class CoastalAudioEngine {
 
   private gravelNodes: {
     outGain: GainNode;
-    fizzGain: GainNode;
-    fizzFilter: BiquadFilterNode;
     shingleGain: GainNode;
     shingleFilter: BiquadFilterNode;
+    rattleGain: GainNode;
+    rattleFilter: BiquadFilterNode;
   } | null = null;
 
   private thunderOutGain: GainNode | null = null;
@@ -483,6 +489,7 @@ export class CoastalAudioEngine {
 
     this.buildWavesLayer();
     this.buildRainLayer();
+    this.buildPuddlesLayer();
     this.buildWindLayer();
     this.buildGravelLayer();
 
@@ -654,11 +661,10 @@ export class CoastalAudioEngine {
   }
 
   /**
-   * 4-Layer Physically Grounded Coastal Rain Architecture:
-   * 1. Far-Field Diffuse Sheet: Smooth 2200 pps Velvet + Kellet stereo pink -> HPF (3.8kHz->850Hz) + ISO 9613-1 LPF
+   * 3-Layer Physically Grounded Coastal Rain Architecture (puddle bubbles separated into Rain Puddles layer):
+   * 1. Far-Field Diffuse Sheet: Smooth 2200 pps Velvet + Kellet stereo pink -> HPF + ISO 9613-1 LPF
    * 2. Mid-Field Granular / "Boiling" Anti-Wind Bridge: Hansen width-extended sparse grit noise
-   * 3. Foreground Discrete Surface Impacts: Poisson scheduler driving water plinks, canopy drips, or Farnell wood modal bank
-   * 4. Foreground Puddle van den Doel Minnaert Bubbles + Liu et al. dipole impact clicks (wind-suppressed)
+   * 3. Foreground Discrete Surface Impacts: Open coastal patter, canopy drips, or Farnell wood modal bank
    */
   private buildRainLayer(): void {
     const ctx = this.ctx!;
@@ -709,19 +715,7 @@ export class CoastalAudioEngine {
     boilingLp.connect(boilingGain);
     boilingGain.connect(outGain);
 
-    // Layer 4: Foreground Puddle van den Doel Minnaert Bubbles + Dipole Clicks (Worklet Output 4)
-    const bubbleHp = ctx.createBiquadFilter();
-    bubbleHp.type = 'highpass';
-    bubbleHp.frequency.value = 340;
-    const bubbleGain = ctx.createGain();
-    bubbleGain.gain.value = 0.42;
-    if (this.liquidWorklet) {
-      this.liquidWorklet.connect(bubbleHp, 4);
-      bubbleHp.connect(bubbleGain);
-      bubbleGain.connect(outGain);
-    }
-
-    // Farnell Wood Modal Resonator Bank (for Variant C: Wood Deck & Shelter)
+    // Farnell Wood Modal Resonator Bank (for Variant C: Wood Deck)
     const woodInput = ctx.createGain();
     woodInput.gain.value = 1.0;
     const woodOutGain = ctx.createGain();
@@ -760,9 +754,52 @@ export class CoastalAudioEngine {
       boilingGain,
       boilingHp,
       boilingLp,
-      bubbleGain,
       woodInput,
       woodOutGain,
+    };
+  }
+
+  /**
+   * Dedicated Rain Puddles Layer:
+   * Receives off-thread 48-voice van den Doel rising-pitch Minnaert puddle bubbles
+   * + Liu et al. dipole impact clicks (Worklet Output 4) plus foreground water-on-water drops.
+   */
+  private buildPuddlesLayer(): void {
+    const ctx = this.ctx!;
+    const outGain = ctx.createGain();
+    outGain.gain.value = 0;
+
+    const bubbleHp = ctx.createBiquadFilter();
+    bubbleHp.type = 'highpass';
+    bubbleHp.frequency.value = 320;
+    bubbleHp.Q.value = 0.6;
+
+    const bubbleLp = ctx.createBiquadFilter();
+    bubbleLp.type = 'lowpass';
+    bubbleLp.frequency.value = 7200;
+    bubbleLp.Q.value = 0.55;
+
+    const bubbleGain = ctx.createGain();
+    bubbleGain.gain.value = 0.62;
+
+    if (this.liquidWorklet) {
+      this.liquidWorklet.connect(bubbleHp, 4);
+      bubbleHp.connect(bubbleLp);
+      bubbleLp.connect(bubbleGain);
+      bubbleGain.connect(outGain);
+    }
+
+    outGain.connect(this.masterHpf!);
+    const puddleRevSend = ctx.createGain();
+    puddleRevSend.gain.value = 0.18;
+    outGain.connect(puddleRevSend);
+    puddleRevSend.connect(this.reverbNode!);
+
+    this.puddlesNodes = {
+      outGain,
+      bubbleGain,
+      bubbleHp,
+      bubbleLp,
     };
   }
 
@@ -831,36 +868,38 @@ export class CoastalAudioEngine {
     const outGain = ctx.createGain();
     outGain.gain.value = 0;
 
-    const fizzSrc = this.createLoopingSource(this.whiteBuffer!, 1.15);
-    const fizzFilter = ctx.createBiquadFilter();
-    fizzFilter.type = 'bandpass';
-    fizzFilter.frequency.value = 5400;
-    fizzFilter.Q.value = 0.9;
-    const fizzGain = ctx.createGain();
-    fizzGain.gain.value = 0.02;
-    fizzSrc.connect(fizzFilter);
-    fizzFilter.connect(fizzGain);
-    fizzGain.connect(outGain);
-
-    const shingleSrc = this.createLoopingSource(this.pinkBufferB!, 1.21);
+    // Pure shoreline shingle & stone drag (no high-frequency foam fizz — foam stays in Ocean Waves)
+    const shingleSrc = this.createLoopingSource(this.pinkBufferB!, 1.18);
     const shingleFilter = ctx.createBiquadFilter();
     shingleFilter.type = 'bandpass';
-    shingleFilter.frequency.value = 1350;
-    shingleFilter.Q.value = 1.2;
+    shingleFilter.frequency.value = 1280;
+    shingleFilter.Q.value = 1.35;
     const shingleGain = ctx.createGain();
-    shingleGain.gain.value = 0.02;
+    shingleGain.gain.value = 0.015;
     shingleSrc.connect(shingleFilter);
     shingleFilter.connect(shingleGain);
     shingleGain.connect(outGain);
+
+    // Lower-mid tumbling stone body bed for tactile gravel/cobble weight
+    const rattleSrc = this.createLoopingSource(this.brownBufferA!, 1.09);
+    const rattleFilter = ctx.createBiquadFilter();
+    rattleFilter.type = 'bandpass';
+    rattleFilter.frequency.value = 640;
+    rattleFilter.Q.value = 1.15;
+    const rattleGain = ctx.createGain();
+    rattleGain.gain.value = 0.015;
+    rattleSrc.connect(rattleFilter);
+    rattleFilter.connect(rattleGain);
+    rattleGain.connect(outGain);
 
     outGain.connect(this.masterHpf!);
 
     this.gravelNodes = {
       outGain,
-      fizzGain,
-      fizzFilter,
       shingleGain,
       shingleFilter,
+      rattleGain,
+      rattleFilter,
     };
   }
 
@@ -905,7 +944,7 @@ export class CoastalAudioEngine {
       }
     }
 
-    // 2. Rain parameters per variant (4-layer physical droplet + surface material models)
+    // 2. Rain parameters per variant (pure rain without standing puddle bubbles)
     if (this.rainNodes) {
       const r = this.mix.rain;
       const ri = r.intensity / 100;
@@ -918,24 +957,46 @@ export class CoastalAudioEngine {
         this.rainNodes.sheetIsoLp.frequency.setTargetAtTime(6400 - ri * 900, now, tau);
         this.rainNodes.boilingHp.frequency.setTargetAtTime(1650 - ri * 450, now, tau);
         this.rainNodes.boilingLp.frequency.setTargetAtTime(7200, now, tau);
-        this.rainNodes.bubbleGain.gain.setTargetAtTime(0.22 + ri * 0.12, now, tau);
         this.rainNodes.woodOutGain.gain.setTargetAtTime(0.0001, now, tau);
       } else if (v === 'c') {
-        // Wood Deck & Shelter: Farnell wood modal bank + warm ISO-muffled outdoor rain sheet
+        // Wood Deck: Farnell wood modal bank + warm ISO-muffled outdoor rain sheet
         this.rainNodes.sheetHp.frequency.setTargetAtTime(1350 - ri * 650, now, tau);
         this.rainNodes.sheetIsoLp.frequency.setTargetAtTime(3600 - ri * 800, now, tau);
         this.rainNodes.boilingHp.frequency.setTargetAtTime(820, now, tau);
         this.rainNodes.boilingLp.frequency.setTargetAtTime(4800, now, tau);
-        this.rainNodes.bubbleGain.gain.setTargetAtTime(0.14 + ri * 0.08, now, tau);
         this.rainNodes.woodOutGain.gain.setTargetAtTime(1.15 + ri * 0.35, now, tau);
       } else {
-        // Open Water & Puddles (A): ISO air-absorbed sheet + Hansen sparse boiling + Minnaert puddle bubbles
-        this.rainNodes.sheetHp.frequency.setTargetAtTime(2600 - ri * 1750, now, tau);
-        this.rainNodes.sheetIsoLp.frequency.setTargetAtTime(6500 - ri * 1600, now, tau);
-        this.rainNodes.boilingHp.frequency.setTargetAtTime(1100 - ri * 300, now, tau);
-        this.rainNodes.boilingLp.frequency.setTargetAtTime(8200 - ri * 1400, now, tau);
-        this.rainNodes.bubbleGain.gain.setTargetAtTime(0.55 + ri * 0.25, now, tau);
+        // Open Shower (A): ISO air-absorbed sheet + Hansen sparse boiling rain patter
+        this.rainNodes.sheetHp.frequency.setTargetAtTime(2500 - ri * 1650, now, tau);
+        this.rainNodes.sheetIsoLp.frequency.setTargetAtTime(6400 - ri * 1500, now, tau);
+        this.rainNodes.boilingHp.frequency.setTargetAtTime(1150 - ri * 320, now, tau);
+        this.rainNodes.boilingLp.frequency.setTargetAtTime(8000 - ri * 1300, now, tau);
         this.rainNodes.woodOutGain.gain.setTargetAtTime(0.0001, now, tau);
+      }
+    }
+
+    // 2b. Dedicated Rain Puddles parameters per variant
+    if (this.puddlesNodes) {
+      const p = this.mix.puddles;
+      const pi = p.intensity / 100;
+      const v = p.variant || 'a';
+      this.puddlesNodes.outGain.gain.setTargetAtTime(toGain(p.enabled, p.level, 0.78), now, tau);
+
+      if (v === 'b') {
+        // Deep Puddles: warmer lowpass, deeper resonant pool body
+        this.puddlesNodes.bubbleHp.frequency.setTargetAtTime(240, now, tau);
+        this.puddlesNodes.bubbleLp.frequency.setTargetAtTime(4400 - pi * 600, now, tau);
+        this.puddlesNodes.bubbleGain.gain.setTargetAtTime(0.68 + pi * 0.28, now, tau);
+      } else if (v === 'c') {
+        // Eaves & Drips: calmer bubble bed so foreground heavy drops lead clearly
+        this.puddlesNodes.bubbleHp.frequency.setTargetAtTime(320, now, tau);
+        this.puddlesNodes.bubbleLp.frequency.setTargetAtTime(6200, now, tau);
+        this.puddlesNodes.bubbleGain.gain.setTargetAtTime(0.36 + pi * 0.22, now, tau);
+      } else {
+        // Tide Pool (A): full-spectrum Minnaert puddle bubbles & dipole surface clicks
+        this.puddlesNodes.bubbleHp.frequency.setTargetAtTime(340, now, tau);
+        this.puddlesNodes.bubbleLp.frequency.setTargetAtTime(7600 - pi * 900, now, tau);
+        this.puddlesNodes.bubbleGain.gain.setTargetAtTime(0.62 + pi * 0.28, now, tau);
       }
     }
 
@@ -945,25 +1006,28 @@ export class CoastalAudioEngine {
       this.windNodes.outGain.gain.setTargetAtTime(toGain(wi.enabled, wi.level, 0.72), now, tau);
     }
 
-    // 4. Gravel & foam per variant
+    // 4. Shoreline Gravel per variant (pure rolling stones & shingle, zero foam fizz)
     if (this.gravelNodes) {
       const g = this.mix.gravel;
       const gi = g.intensity / 100;
       const v = g.variant || 'a';
-      this.gravelNodes.outGain.gain.setTargetAtTime(toGain(g.enabled, g.level, 0.68), now, tau);
+      this.gravelNodes.outGain.gain.setTargetAtTime(toGain(g.enabled, g.level, 0.72), now, tau);
 
       if (v === 'b') {
-        // Wet Sand Fizz: crisp airy foam, minimal stone rattle
-        this.gravelNodes.shingleFilter.frequency.setTargetAtTime(2400 - gi * 600, now, tau);
-        this.gravelNodes.fizzFilter.frequency.setTargetAtTime(6600 - gi * 1400, now, tau);
+        // Pebble Beach: smooth medium rounded stones clicking and rolling
+        this.gravelNodes.shingleFilter.frequency.setTargetAtTime(1220 - gi * 440, now, tau);
+        this.gravelNodes.shingleFilter.Q.setTargetAtTime(1.65, now, tau);
+        this.gravelNodes.rattleFilter.frequency.setTargetAtTime(680 - gi * 210, now, tau);
       } else if (v === 'c') {
-        // Cove Cobbles: deeper woody/stony frequencies
-        this.gravelNodes.shingleFilter.frequency.setTargetAtTime(980 - gi * 440, now, tau);
-        this.gravelNodes.fizzFilter.frequency.setTargetAtTime(4300 - gi * 1400, now, tau);
+        // Cove Cobbles: deeper heavy stones tumbling in undertow
+        this.gravelNodes.shingleFilter.frequency.setTargetAtTime(840 - gi * 360, now, tau);
+        this.gravelNodes.shingleFilter.Q.setTargetAtTime(1.45, now, tau);
+        this.gravelNodes.rattleFilter.frequency.setTargetAtTime(460 - gi * 170, now, tau);
       } else {
-        // Shingle Wash (A)
-        this.gravelNodes.shingleFilter.frequency.setTargetAtTime(1750 - gi * 800, now, tau);
-        this.gravelNodes.fizzFilter.frequency.setTargetAtTime(5900 - gi * 1650, now, tau);
+        // Shingle Wash (A): fine shifting beach shingle
+        this.gravelNodes.shingleFilter.frequency.setTargetAtTime(1580 - gi * 560, now, tau);
+        this.gravelNodes.shingleFilter.Q.setTargetAtTime(1.3, now, tau);
+        this.gravelNodes.rattleFilter.frequency.setTargetAtTime(860 - gi * 260, now, tau);
       }
     }
 
@@ -1235,7 +1299,7 @@ export class CoastalAudioEngine {
       this.windNodes.panner.pan.setTargetAtTime(windPan, now, 0.4);
     }
 
-    // 3. 4-Layer Physically Grounded Rain (A: Open Water & Puddles, B: Canopy Foliage, C: Wood Deck & Shelter)
+    // 3. 3-Layer Physically Grounded Coastal Rain (A: Open Shower, B: Canopy Foliage, C: Wood Deck)
     const rainCfg = this.mix.rain;
     const rainI = rainCfg.intensity / 100;
     const rainVar: LayerVariant = rainCfg.variant || 'a';
@@ -1258,22 +1322,13 @@ export class CoastalAudioEngine {
       this.setWorkletParam('rainSparseRate', 130 + Math.pow(rainI, 1.15) * 640, now, 0.18);
       this.setWorkletParam('rainGrit', 0.52 + rainI * 0.12, now, 0.2);
 
-      // Layer 4: Off-thread van den Doel Minnaert Puddle Bubbles + Dipole Clicks
-      const bubRateScale = rainVar === 'a' ? 1.0 : rainVar === 'b' ? 0.48 : 0.35;
-      const bubRate = (14 + Math.pow(rainI, 1.1) * 72) * bubRateScale;
-      const bubGain = (0.48 + rainI * 0.54) * (rainVar === 'a' ? 1.0 : 0.72);
-      this.setWorkletParam('rainBubbleRate', bubRate, now, 0.16);
-      this.setWorkletParam('rainBubbleGain', bubGain, now, 0.16);
-      this.setWorkletParam('rainIntensity', rainI, now, 0.2);
-      this.setWorkletParam('windSuppress', windSuppress, now, 0.25);
-
-      // Layer 3: Controlled foreground surface impacts (clean node budget, zero graph overload)
+      // Layer 3: Controlled foreground rain surface impacts (clean node budget, zero puddle blops)
       const targetRate =
         rainVar === 'b'
           ? 7 + rainI * 18
           : rainVar === 'c'
             ? 9 + rainI * 24
-            : 7 + rainI * 20;
+            : 6 + rainI * 16;
       const expectedInTick = targetRate * 0.05;
       const wholeDrops = Math.floor(expectedInTick);
       const fracDrop = Math.random() < expectedInTick - wholeDrops ? 1 : 0;
@@ -1281,12 +1336,57 @@ export class CoastalAudioEngine {
       for (let d = 0; d < count; d++) {
         this.spawnRainSurfaceImpact(now + Math.random() * 0.046, rainI, rainVar);
       }
+    }
+
+    // 3b. Dedicated Rain Puddles Layer (A: Tide Pool, B: Deep Puddles, C: Eaves & Drips)
+    const puddlesCfg = this.mix.puddles;
+    const puddlesI = puddlesCfg.intensity / 100;
+    const puddlesVar: LayerVariant = puddlesCfg.variant || 'a';
+
+    if (this.puddlesNodes && puddlesCfg.enabled && puddlesCfg.level > 0) {
+      const bubRate =
+        puddlesVar === 'b'
+          ? 12 + Math.pow(puddlesI, 1.05) * 58
+          : puddlesVar === 'c'
+            ? 7 + Math.pow(puddlesI, 1.05) * 34
+            : 16 + Math.pow(puddlesI, 1.1) * 76;
+      const bubGain =
+        puddlesVar === 'b'
+          ? 0.62 + puddlesI * 0.48
+          : puddlesVar === 'c'
+            ? 0.34 + puddlesI * 0.34
+            : 0.56 + puddlesI * 0.52;
+      const sizeProfile =
+        puddlesVar === 'b'
+          ? Math.min(1, 0.42 + puddlesI * 0.58)
+          : puddlesVar === 'c'
+            ? Math.min(1, 0.28 + puddlesI * 0.56)
+            : puddlesI;
+
+      this.setWorkletParam('rainBubbleRate', bubRate, now, 0.16);
+      this.setWorkletParam('rainBubbleGain', bubGain, now, 0.16);
+      this.setWorkletParam('rainIntensity', sizeProfile, now, 0.2);
+      this.setWorkletParam('windSuppress', windSuppress, now, 0.25);
+
+      const dropRate =
+        puddlesVar === 'b'
+          ? 5 + puddlesI * 13
+          : puddlesVar === 'c'
+            ? 3.5 + puddlesI * 11
+            : 7 + puddlesI * 18;
+      const expectedDrops = dropRate * 0.05;
+      const wholeDrops = Math.floor(expectedDrops);
+      const fracDrop = Math.random() < expectedDrops - wholeDrops ? 1 : 0;
+      const count = Math.min(2, wholeDrops + fracDrop);
+      for (let d = 0; d < count; d++) {
+        this.spawnPuddleDrop(now + Math.random() * 0.046, puddlesI, puddlesVar);
+      }
     } else {
       this.setWorkletParam('rainBubbleRate', 0, now, 0.12);
       this.setWorkletParam('rainBubbleGain', 0, now, 0.12);
     }
 
-    // 4. Wave-coupled Gravel & Foam (A: Shingle Wash, B: Wet Sand Fizz, C: Cove Cobbles)
+    // 4. Wave-coupled Shoreline Gravel (A: Shingle Wash, B: Pebble Beach, C: Cove Cobbles — pure stone, no foam)
     const gravelCfg = this.mix.gravel;
     const gravelI = gravelCfg.intensity / 100;
     const gravelVar: LayerVariant = gravelCfg.variant || 'a';
@@ -1294,19 +1394,20 @@ export class CoastalAudioEngine {
       const drive = wavesCfg.enabled
         ? backwashEnergy
         : 0.4 + 0.4 * Math.sin(t * 0.58) * Math.sin(t * 0.23 + 0.7);
-      const fizzMult = gravelVar === 'b' ? 1.55 : gravelVar === 'c' ? 0.5 : 1.0;
-      const shingleMult = gravelVar === 'b' ? 0.32 : gravelVar === 'c' ? 1.35 : 1.0;
+      const shingleMult = gravelVar === 'b' ? 0.92 : gravelVar === 'c' ? 1.15 : 1.05;
+      const rattleMult = gravelVar === 'b' ? 1.05 : gravelVar === 'c' ? 1.4 : 0.78;
 
-      const fizzTarget = (0.012 + drive * (0.14 + gravelI * 0.2)) * fizzMult;
-      const shingleTarget = (0.01 + Math.pow(drive, 1.35) * (0.12 + gravelI * 0.34)) * shingleMult;
+      const shingleTarget = (0.008 + Math.pow(drive, 1.3) * (0.14 + gravelI * 0.34)) * shingleMult;
+      const rattleTarget = (0.008 + Math.pow(drive, 1.45) * (0.12 + gravelI * 0.3)) * rattleMult;
 
-      this.gravelNodes.fizzGain.gain.setTargetAtTime(fizzTarget, now, 0.12);
       this.gravelNodes.shingleGain.gain.setTargetAtTime(shingleTarget, now, 0.12);
+      this.gravelNodes.rattleGain.gain.setTargetAtTime(rattleTarget, now, 0.12);
 
-      if (drive > 0.2 && gravelVar !== 'b' && now >= this.nextGravelClusterAt) {
+      if (drive > 0.18 && now >= this.nextGravelClusterAt) {
         this.spawnPebbleCluster(now, gravelI, drive, gravelVar);
-        const gap = (0.34 - gravelI * 0.22) * (0.5 + Math.random() * 1.1);
-        this.nextGravelClusterAt = now + Math.max(0.06, gap);
+        const gapBase = gravelVar === 'b' ? 0.29 : gravelVar === 'c' ? 0.36 : 0.26;
+        const gap = (gapBase - gravelI * 0.17) * (0.5 + Math.random() * 1.1);
+        this.nextGravelClusterAt = now + Math.max(0.055, gap);
       }
     }
 
@@ -1520,19 +1621,19 @@ export class CoastalAudioEngine {
       return;
     }
 
-    // Variant A: Open Water & Puddles -> crisp resonant bandpass drop plink (1.3-4.8kHz, Q=7-16, 18-50ms)
+    // Variant A: Open Shower -> neutral coastal rainfall patter over wet ground/stone (no puddle blops)
     const src = ctx.createBufferSource();
     src.buffer = this.whiteBuffer;
     const bp = ctx.createBiquadFilter();
     bp.type = 'bandpass';
-    bp.frequency.value = 1350 + Math.random() * 3450;
-    bp.Q.value = 7 + Math.random() * 9;
+    bp.frequency.value = 1850 + Math.random() * 3400;
+    bp.Q.value = 1.6 + Math.random() * 1.3;
 
     const g = ctx.createGain();
-    const dur = 0.018 + Math.random() * 0.032;
-    const peak = (0.045 + Math.random() * 0.075) * (1.05 - intensity * 0.25);
+    const dur = 0.01 + Math.random() * 0.016;
+    const peak = (0.032 + Math.random() * 0.048) * (0.95 - intensity * 0.15);
     g.gain.setValueAtTime(0.0001, time);
-    g.gain.linearRampToValueAtTime(peak, time + 0.002);
+    g.gain.linearRampToValueAtTime(peak, time + 0.0018);
     g.gain.exponentialRampToValueAtTime(0.0001, time + dur);
 
     const panner = ctx.createStereoPanner();
@@ -1551,6 +1652,110 @@ export class CoastalAudioEngine {
     src.start(time, Math.random() * 6, dur + 0.01);
   }
 
+  /**
+   * Dedicated Foreground Rain Puddle Droplet Synthesizer:
+   * - Variant A (Tide Pool): crisp resonant standing-water bandpass plinks
+   * - Variant B (Deep Puddles): hollow rising-pitch Minnaert water blops
+   * - Variant C (Eaves & Drips): prominent heavy hanging drops splashing into shallow water
+   */
+  private spawnPuddleDrop(time: number, intensity: number, variant: LayerVariant): void {
+    if (!this.ctx || !this.puddlesNodes || !this.whiteBuffer) return;
+    const ctx = this.ctx;
+    const pan = (Math.random() - 0.5) * 1.6;
+
+    if (variant === 'b' || variant === 'c') {
+      const isEaves = variant === 'c';
+      const panner = ctx.createStereoPanner();
+      panner.pan.value = pan;
+      panner.connect(this.puddlesNodes.outGain);
+
+      // Rising-pitch Minnaert cavity blop oscillator
+      const osc = ctx.createOscillator();
+      osc.type = 'sine';
+      const fStart = isEaves
+        ? 760 + Math.random() * 1150
+        : 440 + Math.random() * 680;
+      const dur = isEaves
+        ? 0.036 + Math.random() * 0.038
+        : 0.028 + Math.random() * 0.036;
+      const riseRatio = isEaves ? 1.32 + Math.random() * 0.12 : 1.2 + Math.random() * 0.14;
+      osc.frequency.setValueAtTime(fStart, time);
+      osc.frequency.exponentialRampToValueAtTime(fStart * riseRatio, time + dur);
+
+      const g = ctx.createGain();
+      const peak = (isEaves ? 0.075 + Math.random() * 0.095 : 0.052 + Math.random() * 0.068) *
+        (1.05 - intensity * 0.18);
+      g.gain.setValueAtTime(0.0001, time);
+      g.gain.linearRampToValueAtTime(peak, time + 0.0025);
+      g.gain.exponentialRampToValueAtTime(0.0001, time + dur);
+
+      osc.connect(g);
+      g.connect(panner);
+      osc.onended = () => {
+        osc.disconnect();
+        g.disconnect();
+        panner.disconnect();
+      };
+      osc.start(time);
+      osc.stop(time + dur + 0.006);
+
+      // Crisp dipole surface snap right at drop entry for Eaves & Drips
+      if (isEaves) {
+        const clickSrc = ctx.createBufferSource();
+        clickSrc.buffer = this.whiteBuffer;
+        const clickBp = ctx.createBiquadFilter();
+        clickBp.type = 'bandpass';
+        clickBp.frequency.value = 2200 + Math.random() * 2600;
+        clickBp.Q.value = 3.2;
+        const clickG = ctx.createGain();
+        clickG.gain.setValueAtTime(0.0001, time);
+        clickG.gain.linearRampToValueAtTime(peak * 0.85, time + 0.0012);
+        clickG.gain.exponentialRampToValueAtTime(0.0001, time + 0.011);
+
+        clickSrc.connect(clickBp);
+        clickBp.connect(clickG);
+        clickG.connect(panner);
+        clickSrc.onended = () => {
+          clickSrc.disconnect();
+          clickBp.disconnect();
+          clickG.disconnect();
+        };
+        clickSrc.start(time, Math.random() * 6, 0.018);
+      }
+      return;
+    }
+
+    // Variant A (Tide Pool): crisp resonant water-on-water plink (1.3-4.6kHz, Q=7-16, 18-50ms)
+    const src = ctx.createBufferSource();
+    src.buffer = this.whiteBuffer;
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.value = 1350 + Math.random() * 3300;
+    bp.Q.value = 7 + Math.random() * 9;
+
+    const g = ctx.createGain();
+    const dur = 0.018 + Math.random() * 0.032;
+    const peak = (0.048 + Math.random() * 0.075) * (1.05 - intensity * 0.22);
+    g.gain.setValueAtTime(0.0001, time);
+    g.gain.linearRampToValueAtTime(peak, time + 0.002);
+    g.gain.exponentialRampToValueAtTime(0.0001, time + dur);
+
+    const panner = ctx.createStereoPanner();
+    panner.pan.value = pan;
+
+    src.connect(bp);
+    bp.connect(g);
+    g.connect(panner);
+    panner.connect(this.puddlesNodes.outGain);
+    src.onended = () => {
+      src.disconnect();
+      bp.disconnect();
+      g.disconnect();
+      panner.disconnect();
+    };
+    src.start(time, Math.random() * 6, dur + 0.01);
+  }
+
   private spawnPebbleCluster(
     time: number,
     intensity: number,
@@ -1559,7 +1764,10 @@ export class CoastalAudioEngine {
   ): void {
     if (!this.ctx || !this.gravelNodes || !this.whiteBuffer) return;
     const ctx = this.ctx;
-    const count = 2 + Math.floor(Math.random() * (3 + intensity * 4));
+    const count =
+      variant === 'c'
+        ? 2 + Math.floor(Math.random() * (2 + intensity * 3))
+        : 2 + Math.floor(Math.random() * (3 + intensity * 4));
 
     for (let i = 0; i < count; i++) {
       const onset = time + Math.random() * 0.16;
@@ -1568,16 +1776,26 @@ export class CoastalAudioEngine {
 
       const filter = ctx.createBiquadFilter();
       filter.type = 'bandpass';
-      const pitchShift = variant === 'c' ? 0.54 : 1.0;
-      filter.frequency.value =
-        (720 + Math.random() * 2300) * (1.2 - intensity * 0.42) * pitchShift;
-      filter.Q.value = variant === 'c' ? 4.8 + Math.random() * 3.5 : 3.5 + Math.random() * 4;
+      if (variant === 'c') {
+        // Cove Cobbles: heavy deep rounded knocks
+        filter.frequency.value = (420 + Math.random() * 780) * (1.12 - intensity * 0.28);
+        filter.Q.value = 4.6 + Math.random() * 3.2;
+      } else if (variant === 'b') {
+        // Pebble Beach: smooth medium stone-on-stone clacks
+        filter.frequency.value = (680 + Math.random() * 1250) * (1.15 - intensity * 0.32);
+        filter.Q.value = 5.0 + Math.random() * 3.8;
+      } else {
+        // Shingle Wash: finer coastal beach gravel clicks (capped below high foam hiss band)
+        filter.frequency.value = (920 + Math.random() * 1700) * (1.15 - intensity * 0.35);
+        filter.Q.value = 3.6 + Math.random() * 3.4;
+      }
 
       const gain = ctx.createGain();
-      const dur = (variant === 'c' ? 0.028 : 0.018) + Math.random() * 0.035;
-      const peak = (0.04 + Math.random() * 0.09) * drive * (0.55 + intensity * 0.75);
+      const dur =
+        (variant === 'c' ? 0.028 : variant === 'b' ? 0.022 : 0.016) + Math.random() * 0.032;
+      const peak = (0.045 + Math.random() * 0.095) * drive * (0.58 + intensity * 0.72);
       gain.gain.setValueAtTime(0.0001, onset);
-      gain.gain.linearRampToValueAtTime(peak, onset + 0.004);
+      gain.gain.linearRampToValueAtTime(peak, onset + 0.0035);
       gain.gain.exponentialRampToValueAtTime(0.0001, onset + dur);
 
       const pan = ctx.createStereoPanner();
@@ -1587,6 +1805,12 @@ export class CoastalAudioEngine {
       filter.connect(gain);
       gain.connect(pan);
       pan.connect(this.gravelNodes.outGain);
+      src.onended = () => {
+        src.disconnect();
+        filter.disconnect();
+        gain.disconnect();
+        pan.disconnect();
+      };
 
       src.start(onset, Math.random() * (this.whiteBuffer.duration - 0.1), dur + 0.01);
     }

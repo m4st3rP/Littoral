@@ -77,7 +77,12 @@ function loadPersistedState(): PersistedState {
       layers: mergedLayers,
       activePresetId:
         parsed.activePresetId !== undefined ? parsed.activePresetId : fallback.activePresetId,
-      customPresets: Array.isArray(parsed.customPresets) ? parsed.customPresets : [],
+      customPresets: Array.isArray(parsed.customPresets)
+        ? parsed.customPresets.map((p) => ({
+            ...p,
+            layers: cloneMix(p.layers || {}),
+          }))
+        : [],
       masterVolume:
         typeof parsed.masterVolume === 'number'
           ? Math.max(0, Math.min(100, parsed.masterVolume))
@@ -119,6 +124,7 @@ export default function App() {
   const [driftOffsets, setDriftOffsets] = useState<Record<SoundLayerId, number>>({
     waves: 0,
     rain: 0,
+    puddles: 0,
     wind: 0,
     thunder: 0,
     birds: 0,
@@ -245,6 +251,7 @@ export default function App() {
       setDriftOffsets({
         waves: 0,
         rain: 0,
+        puddles: 0,
         wind: 0,
         thunder: 0,
         birds: 0,
@@ -263,6 +270,7 @@ export default function App() {
       setDriftOffsets({
         waves: Math.sin(elapsed * rate * 1.0) * amplitude * 0.9,
         rain: Math.sin(elapsed * rate * 1.37 + 1.2) * amplitude,
+        puddles: Math.sin(elapsed * rate * 1.29 + 1.9) * amplitude * 0.9,
         wind: Math.sin(elapsed * rate * 1.63 + 2.5) * amplitude,
         thunder: Math.sin(elapsed * rate * 0.79 + 0.7) * amplitude * 0.85,
         birds: Math.sin(elapsed * rate * 1.13 + 3.8) * amplitude * 0.65,
@@ -450,11 +458,13 @@ export default function App() {
               ? 4
               : id === 'rain'
                 ? 0
-                : id === 'thunder'
-                  ? -4
-                  : id === 'gravel'
-                    ? -2
-                    : -6;
+                : id === 'puddles'
+                  ? -2
+                  : id === 'thunder'
+                    ? -4
+                    : id === 'gravel'
+                      ? -2
+                      : -6;
         next[id].intensity = Math.max(0, Math.min(100, targetStorm + offset));
       }
       return next;

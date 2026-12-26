@@ -4,7 +4,8 @@ import {
   Bird,
   CloudLightning,
   CloudRain,
-  Sparkles,
+  Droplets,
+  Layers,
   Volume2,
   Waves,
   Wind,
@@ -28,10 +29,11 @@ interface LayerMixerRowProps {
 const LAYER_ICONS: Record<SoundLayerId, React.ComponentType<{className?: string}>> = {
   waves: Waves,
   rain: CloudRain,
+  puddles: Droplets,
   wind: Wind,
   thunder: CloudLightning,
   birds: Bird,
-  gravel: Sparkles,
+  gravel: Layers,
   foghorn: Bell,
 };
 
