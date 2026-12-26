@@ -153,6 +153,7 @@ npm install @capacitor/core @capacitor/cli @capacitor/android
 npm run build
 npx cap add android
 npx cap sync android
+node scripts/configure-android.mjs
 cd android && ./gradlew assembleRelease
 ```
 

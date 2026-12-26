@@ -24,8 +24,14 @@ const config = {
       androidScaleType: 'CENTER_CROP',
     },
     StatusBar: {
+      overlaysWebView: false,
       style: 'DARK',
       backgroundColor: '#08131c',
+    },
+    SystemBars: {
+      insetsHandling: 'disable',
+      style: 'DARK',
+      hidden: false,
     },
   },
 };

@@ -28,6 +28,7 @@ bubblewrap build`;
 npm run build
 npx cap add android
 npx cap sync android
+node scripts/configure-android.mjs
 cd android && ./gradlew assembleRelease`;
 
   const copyText = async (id: string, text: string) => {

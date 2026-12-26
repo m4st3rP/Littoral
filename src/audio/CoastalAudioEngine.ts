@@ -139,12 +139,28 @@ export class CoastalAudioEngine {
     this.mix = initialMix;
   }
 
+  private handleContextStateChange = (): void => {
+    if (this.isRunning && this.ctx && this.ctx.state === 'suspended') {
+      this.ctx.resume().catch(() => undefined);
+    }
+  };
+
+  private handleDocumentVisibilityChange = (): void => {
+    if (this.isRunning && this.ctx && this.ctx.state === 'suspended') {
+      this.ctx.resume().catch(() => undefined);
+    }
+  };
+
   public async start(): Promise<void> {
     if (!this.ctx) {
       const AudioCtx =
         window.AudioContext ||
         (window as unknown as {webkitAudioContext: typeof AudioContext}).webkitAudioContext;
       this.ctx = new AudioCtx({latencyHint: 'playback'});
+      this.ctx.addEventListener('statechange', this.handleContextStateChange);
+      if (typeof document !== 'undefined') {
+        document.addEventListener('visibilitychange', this.handleDocumentVisibilityChange);
+      }
     }
 
     if (this.ctx.state === 'suspended') {
@@ -258,6 +274,9 @@ export class CoastalAudioEngine {
       this.tickIntervalId = null;
     }
     this.isRunning = false;
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', this.handleDocumentVisibilityChange);
+    }
     for (const src of this.activeSources) {
       try {
         src.stop();
@@ -280,6 +299,7 @@ export class CoastalAudioEngine {
       this.workletBlobUrl = null;
     }
     if (this.ctx) {
+      this.ctx.removeEventListener('statechange', this.handleContextStateChange);
       this.ctx.close().catch(() => undefined);
       this.ctx = null;
     }

@@ -126,6 +126,7 @@ export const CoastalHorizonCanvas: React.FC<CoastalHorizonCanvasProps> = ({
     ro.observe(canvas);
 
     let rafId = 0;
+    let isForeground = true;
     let lastPerf = performance.now();
     let simTime = 0;
     let smoothStorm = stateRef.current.stormIndex;
@@ -135,6 +136,10 @@ export const CoastalHorizonCanvas: React.FC<CoastalHorizonCanvasProps> = ({
     const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
 
     const renderFrame = (now: number) => {
+      if (!isForeground) {
+        rafId = 0;
+        return;
+      }
       rafId = window.requestAnimationFrame(renderFrame);
 
       const s = stateRef.current;
@@ -466,10 +471,42 @@ export const CoastalHorizonCanvas: React.FC<CoastalHorizonCanvasProps> = ({
       }
     };
 
+    const setForeground = (visible: boolean) => {
+      if (isForeground === visible) return;
+      isForeground = visible;
+      if (visible) {
+        lastPerf = performance.now();
+        if (rafId === 0) {
+          rafId = window.requestAnimationFrame(renderFrame);
+        }
+      } else if (rafId !== 0) {
+        window.cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+    };
+
+    const handleAppVisibility = (event: Event) => {
+      const detail = (event as CustomEvent<{visible?: boolean}>).detail;
+      if (typeof detail?.visible === 'boolean') {
+        setForeground(detail.visible);
+      }
+    };
+
+    const handleDocumentVisibility = () => {
+      setForeground(document.visibilityState === 'visible');
+    };
+
+    window.addEventListener('littoral:appVisibility', handleAppVisibility);
+    document.addEventListener('visibilitychange', handleDocumentVisibility);
+
     rafId = window.requestAnimationFrame(renderFrame);
 
     return () => {
-      window.cancelAnimationFrame(rafId);
+      window.removeEventListener('littoral:appVisibility', handleAppVisibility);
+      document.removeEventListener('visibilitychange', handleDocumentVisibility);
+      if (rafId !== 0) {
+        window.cancelAnimationFrame(rafId);
+      }
       ro.disconnect();
     };
   }, []);

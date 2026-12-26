@@ -41,6 +41,7 @@ import {
   WeatherDriftState,
 } from './types/soundscape';
 import {computeAdaptiveTheme} from './utils/adaptiveTheme';
+import {getAndroidBridge} from './utils/androidBridge';
 
 const STORAGE_KEY = 'littoral:state:v1';
 
@@ -208,6 +209,11 @@ export default function App() {
     const metaTheme = document.querySelector('meta[name="theme-color"]');
     if (metaTheme) {
       metaTheme.setAttribute('content', theme.themeColorMeta);
+    }
+    try {
+      getAndroidBridge()?.setSystemBarColor(theme.themeColorMeta);
+    } catch {
+      // Ignore native bridge color update failure
     }
   }, [theme, visuals.nightMode]);
 
@@ -555,13 +561,13 @@ export default function App() {
     <div className="coastal-backdrop min-h-screen flex flex-col">
       {/* Top Bar: strict 3-zone single-row contract */}
       <header
-        className="sticky top-0 z-30 h-14 border-b backdrop-blur-md"
+        className="sticky top-0 z-30 border-b backdrop-blur-md pt-safe"
         style={{
           backgroundColor: 'var(--surface)',
           borderColor: 'var(--border-subtle)',
         }}
       >
-        <div className="mx-auto flex h-full max-w-7xl items-center justify-between gap-8 px-4 sm:px-6">
+        <div className="mx-auto flex h-14 max-w-7xl items-center justify-between gap-8 px-4 sm:px-6">
           {/* Zone 1: Single-line Brand Wordmark */}
           <a
             href="#top"
