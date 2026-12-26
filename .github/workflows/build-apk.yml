@@ -1,4 +1,4 @@
-name: Build Android APK
+name: Build & Release Android APK
 
 on:
   push:
@@ -8,20 +8,40 @@ on:
     tags:
       - 'v*'
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Optional release tag (e.g. v1.2.0). Leave blank to auto-increment.'
+        required: false
+        type: string
+      prerelease:
+        description: 'Mark GitHub Release as a pre-release'
+        required: false
+        default: false
+        type: boolean
+      create_release:
+        description: 'Publish a GitHub Release with the release-compiled APK'
+        required: false
+        default: true
+        type: boolean
 
 permissions:
   contents: write
 
 concurrency:
   group: build-apk-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 jobs:
-  build-apk:
+  build-and-release-apk:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Fetch all tags
+        run: git fetch --tags --force
 
       - name: Setup Node.js
         uses: actions/setup-node@v6
@@ -39,6 +59,14 @@ jobs:
 
       - name: Setup Gradle cache
         uses: gradle/actions/setup-gradle@v6
+
+      - name: Resolve release version and tag
+        id: version
+        env:
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+          INPUT_CREATE_RELEASE: ${{ inputs.create_release }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+        run: node scripts/resolve-release-version.mjs
 
       - name: Install web dependencies
         run: bun install --no-frozen-lockfile
@@ -106,65 +134,122 @@ jobs:
       - name: Sync Capacitor Android project
         run: npx cap sync android
 
-      - name: Configure native Android media controls, background audio, and non-fullscreen mode
+      - name: Configure native Android media controls, background audio, and release versioning
+        env:
+          ANDROID_VERSION_NAME: ${{ steps.version.outputs.version_name }}
+          ANDROID_VERSION_CODE: ${{ steps.version.outputs.version_code }}
         run: node scripts/configure-android.mjs
 
-      - name: Build Android APK
+      - name: Compile, align, and sign Release APK
         id: apk
         env:
+          RELEASE_TAG: ${{ steps.version.outputs.tag }}
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
+          set -euo pipefail
           mkdir -p output
           chmod +x android/gradlew
+
+          KEYSTORE_FILE="release-keystore.jks"
+          trap 'rm -f "$KEYSTORE_FILE" littoral-aligned.apk' EXIT
+
+          echo "Compiling Android Release APK (assembleRelease)..."
+          (cd android && ./gradlew assembleRelease)
+
+          RAW_APK="android/app/build/outputs/apk/release/app-release-unsigned.apk"
+          if [ ! -f "$RAW_APK" ]; then
+            RAW_APK="android/app/build/outputs/apk/release/app-release.apk"
+          fi
+          if [ ! -f "$RAW_APK" ]; then
+            echo "Error: Release APK not found in android/app/build/outputs/apk/release/"
+            exit 1
+          fi
+
+          SDK_DIR="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          BUILD_TOOLS_DIR="$(ls -d "$SDK_DIR"/build-tools/* | sort -V | tail -n 1)"
 
           if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ] && \
              [ -n "${ANDROID_KEYSTORE_PASSWORD:-}" ] && \
              [ -n "${ANDROID_KEY_ALIAS:-}" ] && \
              [ -n "${ANDROID_KEY_PASSWORD:-}" ]; then
-            echo "Release signing secrets detected — building signed Release APK."
-            (cd android && ./gradlew assembleRelease)
-
-            SDK_DIR="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
-            BUILD_TOOLS_DIR="$(ls -d "$SDK_DIR"/build-tools/* | sort -V | tail -n 1)"
-
-            echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > release-keystore.jks
-            "$BUILD_TOOLS_DIR/zipalign" -v -p 4 \
-              android/app/build/outputs/apk/release/app-release-unsigned.apk \
-              littoral-aligned.apk
-            "$BUILD_TOOLS_DIR/apksigner" sign \
-              --ks release-keystore.jks \
-              --ks-pass env:ANDROID_KEYSTORE_PASSWORD \
-              --ks-key-alias "$ANDROID_KEY_ALIAS" \
-              --key-pass env:ANDROID_KEY_PASSWORD \
-              --out output/Littoral-release.apk \
-              littoral-aligned.apk
-            "$BUILD_TOOLS_DIR/apksigner" verify output/Littoral-release.apk
-            rm -f release-keystore.jks littoral-aligned.apk
-
-            echo "path=output/Littoral-release.apk" >> "$GITHUB_OUTPUT"
-            echo "variant=release" >> "$GITHUB_OUTPUT"
+            echo "Production signing secrets detected — signing Release APK with repository keystore."
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > "$KEYSTORE_FILE"
+            export KS_PASS="$ANDROID_KEYSTORE_PASSWORD"
+            export KEY_PASS="$ANDROID_KEY_PASSWORD"
+            SIGNING_ALIAS="$ANDROID_KEY_ALIAS"
+            SIGNING_NOTE="Signed with configured production release keystore (supports in-place upgrades)."
           else
-            echo "No release signing secrets set — building installable Debug APK."
-            (cd android && ./gradlew assembleDebug)
-            cp android/app/build/outputs/apk/debug/app-debug.apk output/Littoral-debug.apk
-
-            echo "path=output/Littoral-debug.apk" >> "$GITHUB_OUTPUT"
-            echo "variant=debug" >> "$GITHUB_OUTPUT"
+            echo "No release signing secrets configured — generating ad-hoc release signing key so the Release APK is installable."
+            export KS_PASS="littoral-adhoc-release"
+            export KEY_PASS="littoral-adhoc-release"
+            SIGNING_ALIAS="littoral-release"
+            keytool -genkeypair -noprompt \
+              -keystore "$KEYSTORE_FILE" \
+              -storetype PKCS12 \
+              -storepass "$KS_PASS" \
+              -alias "$SIGNING_ALIAS" \
+              -keypass "$KEY_PASS" \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Littoral Release, O=Littoral, C=US"
+            SIGNING_NOTE="Signed with an ad-hoc release key (configure ANDROID_KEYSTORE_* secrets for persistent upgrade signing)."
           fi
 
-      - name: Upload APK artifact
+          APK_FILENAME="Littoral-${RELEASE_TAG}-release.apk"
+          APK_PATH="output/${APK_FILENAME}"
+          SHA_FILENAME="${APK_FILENAME}.sha256"
+          SHA_PATH="output/${SHA_FILENAME}"
+
+          "$BUILD_TOOLS_DIR/zipalign" -f -p 4 "$RAW_APK" littoral-aligned.apk
+          "$BUILD_TOOLS_DIR/apksigner" sign \
+            --ks "$KEYSTORE_FILE" \
+            --ks-pass env:KS_PASS \
+            --ks-key-alias "$SIGNING_ALIAS" \
+            --key-pass env:KEY_PASS \
+            --out "$APK_PATH" \
+            littoral-aligned.apk
+          "$BUILD_TOOLS_DIR/apksigner" verify "$APK_PATH"
+
+          (cd output && sha256sum "$APK_FILENAME" > "$SHA_FILENAME")
+          APK_SHA256="$(cut -d' ' -f1 "$SHA_PATH")"
+
+          echo "path=${APK_PATH}" >> "$GITHUB_OUTPUT"
+          echo "filename=${APK_FILENAME}" >> "$GITHUB_OUTPUT"
+          echo "sha256_path=${SHA_PATH}" >> "$GITHUB_OUTPUT"
+          echo "sha256=${APK_SHA256}" >> "$GITHUB_OUTPUT"
+          echo "signing_note=${SIGNING_NOTE}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload Release APK artifact
         uses: actions/upload-artifact@v7
         with:
-          name: Littoral-android-${{ steps.apk.outputs.variant }}-apk
-          path: ${{ steps.apk.outputs.path }}
+          name: Littoral-android-release-${{ steps.version.outputs.tag }}
+          path: |
+            ${{ steps.apk.outputs.path }}
+            ${{ steps.apk.outputs.sha256_path }}
           retention-days: 30
 
-      - name: Attach APK to GitHub Release (on v* tags)
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Publish GitHub Release with Release APK
+        if: steps.version.outputs.should_release == 'true'
         uses: softprops/action-gh-release@v3
         with:
-          files: ${{ steps.apk.outputs.path }}
+          tag_name: ${{ steps.version.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          name: Littoral ${{ steps.version.outputs.tag }}
+          prerelease: ${{ steps.version.outputs.prerelease == 'true' }}
+          make_latest: ${{ steps.version.outputs.prerelease != 'true' && 'true' || 'false' }}
           generate_release_notes: true
+          fail_on_unmatched_files: true
+          body: |
+            ### Android Release APK
+            - **APK:** `${{ steps.apk.outputs.filename }}`
+            - **Version:** `${{ steps.version.outputs.version_name }}` (`versionCode ${{ steps.version.outputs.version_code }}`)
+            - **Build Variant:** `release` (`./gradlew assembleRelease`, zipaligned & `apksigner`-verified)
+            - **Signing:** ${{ steps.apk.outputs.signing_note }}
+            - **SHA-256:** `${{ steps.apk.outputs.sha256 }}`
+          files: |
+            ${{ steps.apk.outputs.path }}
+            ${{ steps.apk.outputs.sha256_path }}

@@ -82,7 +82,7 @@ npm run dev
 
 ```text
 ├── .github/workflows/
-│   ├── build-apk.yml              # CI workflow to build Capacitor Android APKs
+│   ├── build-apk.yml              # CI workflow to compile Release APKs & publish GitHub Releases
 │   └── deploy-pages.yml           # CI workflow to deploy the PWA to GitHub Pages
 ├── android-native/                # Native Android foreground media service & bridge classes
 ├── public/
@@ -93,7 +93,8 @@ npm run dev
 │   ├── pwa-512x512.png
 │   └── pwa-maskable-512x512.png
 ├── scripts/
-│   └── configure-android.mjs      # Copies native Android classes & patches Gradle/Manifest
+│   ├── configure-android.mjs      # Copies native Android classes & patches Gradle/Manifest/versioning
+│   └── resolve-release-version.mjs # Computes SemVer release tags and monotonic Android versionCode
 ├── src/
 │   ├── __tests__/                 # Vitest unit tests (state, theme, presets, DSP math)
 │   ├── audio/
@@ -142,8 +143,20 @@ npm run dev
 
 ## Android Packaging & TWA
 
-### 1. Automated Offline Android APK (GitHub Actions)
-`.github/workflows/build-apk.yml` compiles a self-contained Capacitor Android APK on pushes to `main`/`master`, manual dispatch, or `v*` tags. Configure `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, and `ANDROID_KEY_PASSWORD` secrets to produce a signed Release APK.
+### 1. Automatic GitHub Releases with Release-Compiled Android APKs
+`.github/workflows/build-apk.yml` automatically compiles a self-contained Capacitor **Release APK** (`./gradlew assembleRelease`, zipaligned and `apksigner`-verified) and publishes a GitHub Release with the APK (`Littoral-vX.Y.Z-release.apk`) and its `.sha256` checksum on:
+
+- Every push to `main` / `master` (automatically increments the SemVer patch tag based on `package.json` and existing `v*` tags, plus a monotonically increasing Android `versionCode`).
+- Any pushed `v*` tag (e.g., `v1.2.0` or `v1.2.0-rc.1`).
+- Manual **Actions → Build & Release Android APK → Run workflow** dispatch (with optional custom `release_tag`, `prerelease`, and `create_release` inputs).
+
+For persistent in-place Android upgrades across releases (and Play Store signing), add these repository secrets in **Settings → Secrets and variables → Actions**:
+- `ANDROID_KEYSTORE_BASE64` — Base64-encoded `.jks` / `.p12` keystore (`base64 -w 0 release-keystore.jks`)
+- `ANDROID_KEYSTORE_PASSWORD` — Keystore password
+- `ANDROID_KEY_ALIAS` — Key alias
+- `ANDROID_KEY_PASSWORD` — Key password
+
+If those secrets are not yet configured, the workflow automatically signs the release-compiled APK with an ad-hoc release key so every published Release APK is immediately installable on Android devices.
 
 ### 2. Trusted Web Activity (TWA)
 Replace `public/.well-known/assetlinks.json` with your release keystore's SHA-256 certificate fingerprint before publishing a TWA:

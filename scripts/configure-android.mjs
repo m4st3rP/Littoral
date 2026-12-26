@@ -28,10 +28,12 @@ function copyRecursive(src, dest) {
 copyRecursive(nativeOverlayDir, androidDir);
 console.log('Copied native Android Java sources and notification icon.');
 
-// 2. Patch android/app/build.gradle to include androidx.media:media for MediaSessionCompat & MediaStyle
+// 2. Patch android/app/build.gradle with media dependency and release version metadata
 const appGradlePath = path.join(androidDir, 'app', 'build.gradle');
 if (fs.existsSync(appGradlePath)) {
   let gradle = fs.readFileSync(appGradlePath, 'utf8');
+  let changed = false;
+
   if (!gradle.includes('androidx.media:media:')) {
     const updated = gradle.replace(
       /^dependencies\s*\{/m,
@@ -40,10 +42,54 @@ if (fs.existsSync(appGradlePath)) {
     if (updated === gradle) {
       throw new Error('Could not find dependencies block in android/app/build.gradle');
     }
-    fs.writeFileSync(appGradlePath, updated, 'utf8');
+    gradle = updated;
+    changed = true;
     console.log('Added androidx.media:media:1.7.0 to android/app/build.gradle.');
   } else {
     console.log('androidx.media:media already present in android/app/build.gradle.');
+  }
+
+  let fallbackVersion = '';
+  const pkgPath = path.join(rootDir, 'package.json');
+  if (fs.existsSync(pkgPath)) {
+    try {
+      const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+      fallbackVersion = String(pkg.version ?? '').trim();
+    } catch {
+      fallbackVersion = '';
+    }
+  }
+
+  const versionName = (process.env.ANDROID_VERSION_NAME ?? fallbackVersion)
+    .trim()
+    .replace(/["\\\r\n]/g, '');
+  if (versionName && /^\s*versionName\s+"[^"]*"/m.test(gradle)) {
+    const updated = gradle.replace(
+      /^(\s*)versionName\s+"[^"]*"/m,
+      `$1versionName "${versionName}"`,
+    );
+    if (updated !== gradle) {
+      gradle = updated;
+      changed = true;
+    }
+    console.log(`Set Android versionName to "${versionName}".`);
+  }
+
+  const versionCode = Number.parseInt(process.env.ANDROID_VERSION_CODE ?? '', 10);
+  if (Number.isInteger(versionCode) && versionCode > 0 && /^\s*versionCode\s+\d+/m.test(gradle)) {
+    const updated = gradle.replace(
+      /^(\s*)versionCode\s+\d+/m,
+      `$1versionCode ${versionCode}`,
+    );
+    if (updated !== gradle) {
+      gradle = updated;
+      changed = true;
+    }
+    console.log(`Set Android versionCode to ${versionCode}.`);
+  }
+
+  if (changed) {
+    fs.writeFileSync(appGradlePath, gradle, 'utf8');
   }
 }
 
