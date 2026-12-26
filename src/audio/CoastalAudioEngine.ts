@@ -1,4 +1,5 @@
 import {AudioTelemetry, LayerMixMap, LayerVariant, SoundLayerId} from '../types/soundscape';
+import {COASTAL_ACTORS_WORKLET_CODE} from './coastalActorsWorkletCode';
 import {
   LIQUID_WORKLET_CODE,
   createSparseGritNoiseBuffer,
@@ -15,12 +16,19 @@ interface WaveEventState {
   plunged: boolean;
 }
 
+interface ScheduledActorMessage {
+  at: number;
+  msg: Record<string, unknown>;
+}
+
 /**
  * Real-time procedural coastal soundscape synthesizer built purely on Web Audio API.
- * Features off-thread AudioWorklet synthesis (Original Velvet Noise, Hansen sparse grit noise,
- * van den Doel rising-pitch Minnaert bubble pools), 6-layer hydro-acoustic ocean waves,
- * 4-layer surface-modeled rain, ISO 9613-1 air absorption, Dark Velvet Noise reverb,
- * and 100% offline non-repeating operation.
+ * Features dual off-thread AudioWorklets:
+ *  - 'littoral-liquid-processor': Velvet Noise foam, Hansen sparse grit rain, van den Doel Minnaert bubbles
+ *  - 'littoral-actors-processor': Selfridge/Farnell/Corcos wind, Conan ARMA + PhISM swash-locked shingle,
+ *    float32-safe 24-resonator bronze bell buoy with 4-tapper roll ODE, and dual-voice Mindlin RK4 gull syrinx
+ * Plus 4-stage Fineberg-Walters-Reiss 3D tortuous thunder, Hirschberg/Gilbert bore-steepened foghorns,
+ * ISO 9613-1 distance staging, Dark Velvet Noise reverb, and scene-level spectral/refractory choreography.
  */
 export class CoastalAudioEngine {
   private ctx: AudioContext | null = null;
@@ -31,8 +39,11 @@ export class CoastalAudioEngine {
   private reverbNode: ConvolverNode | null = null;
   private reverbSendGain: GainNode | null = null;
   private brassCurve: Float32Array<ArrayBuffer> | null = null;
+  private hornCurve: Float32Array<ArrayBuffer> | null = null;
   private liquidWorklet: AudioWorkletNode | null = null;
   private workletBlobUrl: string | null = null;
+  private actorsWorklet: AudioWorkletNode | null = null;
+  private actorsWorkletBlobUrl: string | null = null;
 
   // Prime-length decorrelated stereo noise buffers (plus fallback velvet/sparse buffers)
   private pinkBufferA: AudioBuffer | null = null;
@@ -46,6 +57,7 @@ export class CoastalAudioEngine {
   // Continuous layer nodes
   private wavesNodes: {
     outGain: GainNode;
+    subDuckGain: GainNode;
     baseBedGain: GainNode;
     swellGain: GainNode;
     swellFilter: BiquadFilterNode;
@@ -82,21 +94,21 @@ export class CoastalAudioEngine {
 
   private windNodes: {
     outGain: GainNode;
-    lowGain: GainNode;
-    lowFilter: BiquadFilterNode;
-    midGain: GainNode;
-    midFilter: BiquadFilterNode;
-    whistleGain: GainNode;
-    whistleFilter: BiquadFilterNode;
-    panner: StereoPannerNode;
+    lowGain?: GainNode;
+    lowFilter?: BiquadFilterNode;
+    midGain?: GainNode;
+    midFilter?: BiquadFilterNode;
+    whistleGain?: GainNode;
+    whistleFilter?: BiquadFilterNode;
+    panner?: StereoPannerNode;
   } | null = null;
 
   private gravelNodes: {
     outGain: GainNode;
-    shingleGain: GainNode;
-    shingleFilter: BiquadFilterNode;
-    rattleGain: GainNode;
-    rattleFilter: BiquadFilterNode;
+    shingleGain?: GainNode;
+    shingleFilter?: BiquadFilterNode;
+    rattleGain?: GainNode;
+    rattleFilter?: BiquadFilterNode;
   } | null = null;
 
   private thunderOutGain: GainNode | null = null;
@@ -123,6 +135,14 @@ export class CoastalAudioEngine {
   private nextFoghornAt = 0;
   private nextBellAt = 0;
   private lastWaveVariant: LayerVariant = 'a';
+
+  // Scene-level spectral coexistence, refractory choreography & maritime cadences
+  private thunderDuckUntil = 0;
+  private foghornActiveUntil = 0;
+  private gullSilentUntil = 0;
+  private foghornGroupStep = 0;
+  private visualGustOu = 0.25;
+  private pendingActorMessages: ScheduledActorMessage[] = [];
 
   private activeWaves: WaveEventState[] = [];
   private simTimeOffset = Math.random() * 1000;
@@ -169,7 +189,7 @@ export class CoastalAudioEngine {
 
     if (!this.isInitialized) {
       this.buildBuffers();
-      await this.initLiquidWorklet();
+      await Promise.all([this.initLiquidWorklet(), this.initActorsWorklet()]);
       this.buildGraph();
       this.isInitialized = true;
     }
@@ -186,6 +206,8 @@ export class CoastalAudioEngine {
     this.nextGravelClusterAt = now + 0.5;
     this.nextFoghornAt = now + 6.5 + Math.random() * 8;
     this.nextBellAt = now + 2.5 + Math.random() * 4.5;
+    this.foghornGroupStep = 0;
+    this.pendingActorMessages = [];
 
     this.applyAllParameters(0.32);
 
@@ -203,6 +225,7 @@ export class CoastalAudioEngine {
   public async pause(): Promise<void> {
     if (!this.ctx || !this.isRunning) return;
     this.isRunning = false;
+    this.pendingActorMessages = [];
 
     if (this.tickIntervalId !== null) {
       window.clearInterval(this.tickIntervalId);
@@ -252,6 +275,7 @@ export class CoastalAudioEngine {
 
   /**
    * Immediately auditions sporadic layers so the user can compare A / B / C variants on demand.
+   * Never blocked by automatic cross-source refractory timers.
    */
   public auditionLayer(id: SoundLayerId): void {
     if (!this.ctx || !this.isRunning) return;
@@ -259,12 +283,29 @@ export class CoastalAudioEngine {
     if (id === 'thunder') {
       this.spawnThunderEvent(now);
     } else if (id === 'birds') {
-      this.spawnCoastalBirdEvent(now);
+      this.spawnCoastalBirdEvent(now, true);
     } else if (id === 'foghorn') {
       const fi = this.mix.foghorn.intensity / 100;
       const v = this.mix.foghorn.variant || 'a';
+      const vIdx = v === 'b' ? 1 : v === 'c' ? 2 : 0;
       this.spawnFoghornEvent(now, fi, v);
-      this.spawnHarborBellEvent(now + 1.4, fi, v);
+      if (this.actorsWorklet) {
+        // Immediate wave-rocked compound double-strike on the 24-resonator cast-bronze buoy
+        this.queueActorMessage(now + 0.36, {
+          type: 'bellStrike',
+          tapper: Math.floor(Math.random() * 4),
+          velocity: 0.3 + fi * 0.14,
+          variant: vIdx,
+        });
+        this.queueActorMessage(now + 0.9, {
+          type: 'bellStrike',
+          tapper: (1 + Math.floor(Math.random() * 3)) % 4,
+          velocity: 0.2 + fi * 0.11,
+          variant: vIdx,
+        });
+      } else {
+        this.spawnHarborBellEvent(now + 1.1, fi, v);
+      }
     }
   }
 
@@ -274,6 +315,7 @@ export class CoastalAudioEngine {
       this.tickIntervalId = null;
     }
     this.isRunning = false;
+    this.pendingActorMessages = [];
     if (typeof document !== 'undefined') {
       document.removeEventListener('visibilitychange', this.handleDocumentVisibilityChange);
     }
@@ -297,6 +339,18 @@ export class CoastalAudioEngine {
     if (this.workletBlobUrl) {
       URL.revokeObjectURL(this.workletBlobUrl);
       this.workletBlobUrl = null;
+    }
+    if (this.actorsWorklet) {
+      try {
+        this.actorsWorklet.disconnect();
+      } catch {
+        // Ignore disconnected worklet
+      }
+      this.actorsWorklet = null;
+    }
+    if (this.actorsWorkletBlobUrl) {
+      URL.revokeObjectURL(this.actorsWorkletBlobUrl);
+      this.actorsWorkletBlobUrl = null;
     }
     if (this.ctx) {
       this.ctx.removeEventListener('statechange', this.handleContextStateChange);
@@ -323,12 +377,46 @@ export class CoastalAudioEngine {
     }
   }
 
+  private async initActorsWorklet(): Promise<void> {
+    if (!this.ctx || !this.ctx.audioWorklet) return;
+    try {
+      const blob = new Blob([COASTAL_ACTORS_WORKLET_CODE], {type: 'application/javascript'});
+      const url = URL.createObjectURL(blob);
+      this.actorsWorkletBlobUrl = url;
+      await this.ctx.audioWorklet.addModule(url);
+      this.actorsWorklet = new AudioWorkletNode(this.ctx, 'littoral-actors-processor', {
+        numberOfInputs: 0,
+        numberOfOutputs: 4,
+        outputChannelCount: [2, 2, 2, 2],
+      });
+    } catch {
+      this.actorsWorklet = null;
+    }
+  }
+
   private setWorkletParam(name: string, value: number, now: number, tau = 0.16): void {
     if (!this.liquidWorklet) return;
     const param = this.liquidWorklet.parameters.get(name);
     if (param) {
       param.setTargetAtTime(value, now, tau);
     }
+  }
+
+  private setActorsParam(name: string, value: number, now: number, tau = 0.16): void {
+    if (!this.actorsWorklet) return;
+    const param = this.actorsWorklet.parameters.get(name);
+    if (param) {
+      param.setTargetAtTime(value, now, tau);
+    }
+  }
+
+  private queueActorMessage(at: number, msg: Record<string, unknown>): void {
+    if (!this.actorsWorklet) return;
+    if (this.ctx && at <= this.ctx.currentTime + 0.055) {
+      this.actorsWorklet.port.postMessage(msg);
+      return;
+    }
+    this.pendingActorMessages.push({at, msg});
   }
 
   private buildBuffers(): void {
@@ -343,14 +431,19 @@ export class CoastalAudioEngine {
     this.velvetFoamBuffer = createVelvetNoiseBuffer(this.ctx, 13.7, 480);
     this.sparseRainBuffer = createSparseGritNoiseBuffer(this.ctx, 14.3, 340, 0.54);
 
-    // Warm soft-clipping brass transfer curve for realistic air-driven diaphone reeds
+    // Warm soft-clipping transfer curve
     const curveLen = 1024;
     const curve = new Float32Array(new ArrayBuffer(curveLen * 4));
+    // Asymmetric Hirschberg/Gilbert nonlinear bore wave-steepening curve (even + odd brass harmonics)
+    const hCurve = new Float32Array(new ArrayBuffer(curveLen * 4));
+    const dcBias = Math.tanh(2.55 * 0.14);
     for (let i = 0; i < curveLen; i++) {
       const x = (i * 2) / curveLen - 1;
       curve[i] = Math.tanh(x * 2.15) * 0.92;
+      hCurve[i] = (Math.tanh(2.55 * (x + 0.14)) - dcBias) * 0.88;
     }
     this.brassCurve = curve;
+    this.hornCurve = hCurve;
   }
 
   private createPinkNoiseBuffer(sampleRate: number, seconds: number): AudioBuffer {
@@ -516,24 +609,44 @@ export class CoastalAudioEngine {
     this.thunderOutGain = ctx.createGain();
     this.thunderOutGain.gain.value = 0;
     this.thunderOutGain.connect(this.masterHpf);
-    this.thunderOutGain.connect(this.reverbNode);
+    const thunderRevSend = ctx.createGain();
+    thunderRevSend.gain.value = 0.85;
+    this.thunderOutGain.connect(thunderRevSend);
+    thunderRevSend.connect(this.reverbNode);
 
     this.birdsOutGain = ctx.createGain();
     this.birdsOutGain.gain.value = 0;
-    this.birdsOutGain.connect(this.masterHpf);
-    this.birdsOutGain.connect(this.reverbNode);
+    const birdsDry = ctx.createGain();
+    birdsDry.gain.value = 0.88;
+    const birdsWet = ctx.createGain();
+    birdsWet.gain.value = 0.46;
+    this.birdsOutGain.connect(birdsDry);
+    birdsDry.connect(this.masterHpf);
+    this.birdsOutGain.connect(birdsWet);
+    birdsWet.connect(this.reverbNode);
+    if (this.actorsWorklet) {
+      // Output 3: Dual-voice Takens-Bogdanov Mindlin RK4 avian syrinx + Doppler flyby
+      this.actorsWorklet.connect(this.birdsOutGain, 3);
+    }
 
     this.foghornOutGain = ctx.createGain();
     this.foghornOutGain.gain.value = 0;
-    // Foghorns & harbor bells sit predominantly in open marine space (42% direct, 92% marine fog reverb)
+    // Foghorns & harbor bells sit predominantly in open marine space (44% direct, 92% marine fog reverb)
     const fogDry = ctx.createGain();
-    fogDry.gain.value = 0.42;
+    fogDry.gain.value = 0.44;
     const fogWet = ctx.createGain();
     fogWet.gain.value = 0.92;
     this.foghornOutGain.connect(fogDry);
     fogDry.connect(this.masterHpf);
     this.foghornOutGain.connect(fogWet);
     fogWet.connect(this.reverbNode);
+    if (this.actorsWorklet) {
+      // Output 2: Float32-safe 24-resonator cast-bronze harbor bell buoy + 4-tapper roll ODE
+      const bellBus = ctx.createGain();
+      bellBus.gain.value = 0.92;
+      this.actorsWorklet.connect(bellBus, 2);
+      bellBus.connect(this.foghornOutGain);
+    }
   }
 
   /**
@@ -550,6 +663,12 @@ export class CoastalAudioEngine {
     const outGain = ctx.createGain();
     outGain.gain.value = 0;
 
+    // Sub-Bass Priority Arbiter: lets close thunder peaks duck surf sub-bass by 3-4.5 dB
+    // (20 ms attack / 1.5 s release) without attenuating surf foam or bubble presence
+    const subDuckGain = ctx.createGain();
+    subDuckGain.gain.value = 1.0;
+    subDuckGain.connect(outGain);
+
     // Lateral panner for close breaking crests & peeling surf walls
     const panner = ctx.createStereoPanner();
     panner.pan.value = 0;
@@ -565,7 +684,7 @@ export class CoastalAudioEngine {
     baseBedGain.gain.value = 0.16;
     bedSrc.connect(bedFilter);
     bedFilter.connect(baseBedGain);
-    baseBedGain.connect(outGain);
+    baseBedGain.connect(subDuckGain);
 
     // Layer 2: Far-Field Rolling Swells with physical ISO 9613-1 100m air absorption (5.15 + 8.75 kHz)
     const swellSrc = this.createLoopingSource(this.brownBufferA!, 0.98);
@@ -582,7 +701,7 @@ export class CoastalAudioEngine {
     swellSrc.connect(isoLp1);
     isoLp1.connect(swellFilter);
     swellFilter.connect(swellGain);
-    swellGain.connect(outGain); // Wide stereo far-field bed
+    swellGain.connect(subDuckGain); // Wide stereo far-field bed
 
     // Layer 4: Turbulent Crest & Deane-Stokes Hinze-Scale Surf Wall (2-4kHz spectral knee)
     const crestSrc = this.createLoopingSource(this.pinkBufferA!, 1.0);
@@ -664,6 +783,7 @@ export class CoastalAudioEngine {
 
     this.wavesNodes = {
       outGain,
+      subDuckGain,
       baseBedGain,
       swellGain,
       swellFilter,
@@ -828,6 +948,20 @@ export class CoastalAudioEngine {
     const outGain = ctx.createGain();
     outGain.gain.value = 0;
 
+    outGain.connect(this.masterHpf!);
+    const windRevSend = ctx.createGain();
+    windRevSend.gain.value = 0.22;
+    outGain.connect(windRevSend);
+    windRevSend.connect(this.reverbNode!);
+
+    // Primary path: off-thread Selfridge/Farnell/Corcos physical wind AudioWorklet (Output 0)
+    if (this.actorsWorklet) {
+      this.actorsWorklet.connect(outGain, 0);
+      this.windNodes = {outGain};
+      return;
+    }
+
+    // Fallback when AudioWorklet is unavailable
     const panner = ctx.createStereoPanner();
     panner.pan.value = 0;
     panner.connect(outGain);
@@ -865,12 +999,6 @@ export class CoastalAudioEngine {
     whistleFilter.connect(whistleGain);
     whistleGain.connect(panner);
 
-    outGain.connect(this.masterHpf!);
-    const windRevSend = ctx.createGain();
-    windRevSend.gain.value = 0.24;
-    outGain.connect(windRevSend);
-    windRevSend.connect(this.reverbNode!);
-
     this.windNodes = {
       outGain,
       lowGain,
@@ -888,7 +1016,20 @@ export class CoastalAudioEngine {
     const outGain = ctx.createGain();
     outGain.gain.value = 0;
 
-    // Pure shoreline shingle & stone drag (no high-frequency foam fizz — foam stays in Ocean Waves)
+    outGain.connect(this.masterHpf!);
+    const gravelRevSend = ctx.createGain();
+    gravelRevSend.gain.value = 0.1;
+    outGain.connect(gravelRevSend);
+    gravelRevSend.connect(this.reverbNode!);
+
+    // Primary path: off-thread Conan ARMA + Cook PhISM + Thorne D^-0.9 swash-locked shingle (Output 1)
+    if (this.actorsWorklet) {
+      this.actorsWorklet.connect(outGain, 1);
+      this.gravelNodes = {outGain};
+      return;
+    }
+
+    // Fallback pure shoreline shingle & stone drag (zero foam fizz — foam stays in Ocean Waves)
     const shingleSrc = this.createLoopingSource(this.pinkBufferB!, 1.18);
     const shingleFilter = ctx.createBiquadFilter();
     shingleFilter.type = 'bandpass';
@@ -900,7 +1041,6 @@ export class CoastalAudioEngine {
     shingleFilter.connect(shingleGain);
     shingleGain.connect(outGain);
 
-    // Lower-mid tumbling stone body bed for tactile gravel/cobble weight
     const rattleSrc = this.createLoopingSource(this.brownBufferA!, 1.09);
     const rattleFilter = ctx.createBiquadFilter();
     rattleFilter.type = 'bandpass';
@@ -911,8 +1051,6 @@ export class CoastalAudioEngine {
     rattleSrc.connect(rattleFilter);
     rattleFilter.connect(rattleGain);
     rattleGain.connect(outGain);
-
-    outGain.connect(this.masterHpf!);
 
     this.gravelNodes = {
       outGain,
@@ -1020,36 +1158,50 @@ export class CoastalAudioEngine {
       }
     }
 
-    // 3. Wind master level
+    // 3. Wind master level + off-thread actors worklet params
+    const windVarIdx =
+      (this.mix.wind.variant || 'a') === 'b' ? 1 : (this.mix.wind.variant || 'a') === 'c' ? 2 : 0;
     if (this.windNodes) {
       const wi = this.mix.wind;
-      this.windNodes.outGain.gain.setTargetAtTime(toGain(wi.enabled, wi.level, 0.72), now, tau);
+      this.windNodes.outGain.gain.setTargetAtTime(toGain(wi.enabled, wi.level, 0.78), now, tau);
     }
+    this.setActorsParam('windEnabled', this.mix.wind.enabled && this.mix.wind.level > 0 ? 1 : 0, now, 0.05);
+    this.setActorsParam('windIntensity', this.mix.wind.intensity / 100, now, tau);
+    this.setActorsParam('windVariant', windVarIdx, now, 0.04);
 
     // 4. Shoreline Gravel per variant (pure rolling stones & shingle, zero foam fizz)
+    const gravVarIdx =
+      (this.mix.gravel.variant || 'a') === 'b' ? 1 : (this.mix.gravel.variant || 'a') === 'c' ? 2 : 0;
     if (this.gravelNodes) {
       const g = this.mix.gravel;
       const gi = g.intensity / 100;
       const v = g.variant || 'a';
-      this.gravelNodes.outGain.gain.setTargetAtTime(toGain(g.enabled, g.level, 0.72), now, tau);
+      this.gravelNodes.outGain.gain.setTargetAtTime(toGain(g.enabled, g.level, 0.78), now, tau);
 
-      if (v === 'b') {
-        // Pebble Beach: smooth medium rounded stones clicking and rolling
-        this.gravelNodes.shingleFilter.frequency.setTargetAtTime(1220 - gi * 440, now, tau);
-        this.gravelNodes.shingleFilter.Q.setTargetAtTime(1.65, now, tau);
-        this.gravelNodes.rattleFilter.frequency.setTargetAtTime(680 - gi * 210, now, tau);
-      } else if (v === 'c') {
-        // Cove Cobbles: deeper heavy stones tumbling in undertow
-        this.gravelNodes.shingleFilter.frequency.setTargetAtTime(840 - gi * 360, now, tau);
-        this.gravelNodes.shingleFilter.Q.setTargetAtTime(1.45, now, tau);
-        this.gravelNodes.rattleFilter.frequency.setTargetAtTime(460 - gi * 170, now, tau);
-      } else {
-        // Shingle Wash (A): fine shifting beach shingle
-        this.gravelNodes.shingleFilter.frequency.setTargetAtTime(1580 - gi * 560, now, tau);
-        this.gravelNodes.shingleFilter.Q.setTargetAtTime(1.3, now, tau);
-        this.gravelNodes.rattleFilter.frequency.setTargetAtTime(860 - gi * 260, now, tau);
+      if (this.gravelNodes.shingleFilter && this.gravelNodes.rattleFilter) {
+        if (v === 'b') {
+          this.gravelNodes.shingleFilter.frequency.setTargetAtTime(1220 - gi * 440, now, tau);
+          this.gravelNodes.shingleFilter.Q.setTargetAtTime(1.65, now, tau);
+          this.gravelNodes.rattleFilter.frequency.setTargetAtTime(680 - gi * 210, now, tau);
+        } else if (v === 'c') {
+          this.gravelNodes.shingleFilter.frequency.setTargetAtTime(840 - gi * 360, now, tau);
+          this.gravelNodes.shingleFilter.Q.setTargetAtTime(1.45, now, tau);
+          this.gravelNodes.rattleFilter.frequency.setTargetAtTime(460 - gi * 170, now, tau);
+        } else {
+          this.gravelNodes.shingleFilter.frequency.setTargetAtTime(1580 - gi * 560, now, tau);
+          this.gravelNodes.shingleFilter.Q.setTargetAtTime(1.3, now, tau);
+          this.gravelNodes.rattleFilter.frequency.setTargetAtTime(860 - gi * 260, now, tau);
+        }
       }
     }
+    this.setActorsParam(
+      'gravelEnabled',
+      this.mix.gravel.enabled && this.mix.gravel.level > 0 ? 1 : 0,
+      now,
+      0.05,
+    );
+    this.setActorsParam('gravelIntensity', this.mix.gravel.intensity / 100, now, tau);
+    this.setActorsParam('gravelVariant', gravVarIdx, now, 0.04);
 
     if (this.thunderOutGain) {
       const th = this.mix.thunder;
@@ -1058,13 +1210,24 @@ export class CoastalAudioEngine {
 
     if (this.birdsOutGain) {
       const b = this.mix.birds;
-      this.birdsOutGain.gain.setTargetAtTime(toGain(b.enabled, b.level, 0.56), now, tau);
+      this.birdsOutGain.gain.setTargetAtTime(toGain(b.enabled, b.level, 0.64), now, tau);
     }
+    this.setActorsParam('birdsEnabled', this.mix.birds.enabled && this.mix.birds.level > 0 ? 1 : 0, now, 0.04);
 
     if (this.foghornOutGain) {
       const f = this.mix.foghorn;
-      this.foghornOutGain.gain.setTargetAtTime(toGain(f.enabled, f.level, 0.76), now, tau);
+      this.foghornOutGain.gain.setTargetAtTime(toGain(f.enabled, f.level, 0.78), now, tau);
     }
+    const fogVarIdx =
+      (this.mix.foghorn.variant || 'a') === 'b' ? 1 : (this.mix.foghorn.variant || 'a') === 'c' ? 2 : 0;
+    this.setActorsParam(
+      'bellEnabled',
+      this.mix.foghorn.enabled && this.mix.foghorn.level > 0 ? 1 : 0,
+      now,
+      0.06,
+    );
+    this.setActorsParam('bellIntensity', this.mix.foghorn.intensity / 100, now, tau);
+    this.setActorsParam('bellVariant', fogVarIdx, now, 0.05);
   }
 
   private schedulerTick(): void {
@@ -1262,44 +1425,85 @@ export class CoastalAudioEngine {
       this.setWorkletParam('foamDensity', foamPps, now, 0.2);
       this.setWorkletParam('waveBubbleRate', waveBubRate, now, 0.16);
       this.setWorkletParam('waveBubbleGain', waveBubGain, now, 0.16);
+
+      // Sub-Bass Priority Arbiter: duck surf sub-bass 3.5-4.5 dB during close thunder peaks
+      const subDuckTarget = now < this.thunderDuckUntil ? 0.61 : 1.0;
+      const subDuckTau = now < this.thunderDuckUntil ? 0.025 : 0.52;
+      this.wavesNodes.subDuckGain.gain.setTargetAtTime(subDuckTarget, now, subDuckTau);
     } else {
       this.setWorkletParam('waveBubbleRate', 0, now, 0.12);
       this.setWorkletParam('waveBubbleGain', 0, now, 0.12);
     }
 
-    // 2. Organic Wind (A: Open Breeze, B: Dune Reeds, C: Deep Draft)
+    // Flush queued sample-timed messages for the actors AudioWorklet (syllables, flock answers, audition bells)
+    if (this.actorsWorklet && this.pendingActorMessages.length > 0) {
+      const remaining: ScheduledActorMessage[] = [];
+      for (let i = 0; i < this.pendingActorMessages.length; i++) {
+        const item = this.pendingActorMessages[i];
+        if (item.at <= now + 0.055) {
+          this.actorsWorklet.port.postMessage(item.msg);
+        } else {
+          remaining.push(item);
+        }
+      }
+      this.pendingActorMessages = remaining;
+    }
+
+    // 2. Coastal Wind (Selfridge/Farnell/Corcos AudioWorklet + non-repeating OU visual telemetry)
     const windCfg = this.mix.wind;
     const windI = windCfg.intensity / 100;
     const windCurve = Math.pow(windI, 1.35);
     const windVar: LayerVariant = windCfg.variant || 'a';
-    const gustRaw =
-      0.5 +
-      0.24 * Math.sin(t * 0.213) +
-      0.16 * Math.sin(t * 0.371 + 1.4) +
-      0.1 * Math.sin(t * 0.617 + 2.9);
-    const gustShaped = Math.pow(Math.max(0, Math.min(1, gustRaw)), 1.55 - windI * 0.6);
-    this.telemetry.gustEnergy = gustShaped * (0.15 + windI * 0.85);
+    const windVarIdx = windVar === 'b' ? 1 : windVar === 'c' ? 2 : 0;
 
-    if (this.windNodes && windCfg.enabled) {
+    // Non-repeating Ornstein-Uhlenbeck visual gust telemetry for sky/canvas responsiveness
+    const ouTarget = 0.25 + windI * 0.55;
+    const ouNoise = (Math.random() + Math.random() - 1.0) * (0.045 + windI * 0.09);
+    this.visualGustOu += 0.045 * (ouTarget - this.visualGustOu) + ouNoise;
+    this.visualGustOu = Math.max(0.02, Math.min(1.0, this.visualGustOu));
+    const gustShaped = this.visualGustOu;
+    this.telemetry.gustEnergy = gustShaped * (0.12 + windI * 0.88);
+
+    // Dynamic -2.6 dB ambient wind duck during active foghorn blasts (Section 7 coexistence rule)
+    const windDuckTarget = now < this.foghornActiveUntil ? 0.74 : 1.0;
+    this.setActorsParam('windEnabled', windCfg.enabled && windCfg.level > 0 ? 1 : 0, now, 0.05);
+    this.setActorsParam('windIntensity', windI, now, 0.18);
+    this.setActorsParam('windVariant', windVarIdx, now, 0.05);
+    this.setActorsParam('windDuck', windDuckTarget, now, 0.14);
+
+    if (
+      !this.actorsWorklet &&
+      this.windNodes &&
+      windCfg.enabled &&
+      this.windNodes.lowFilter &&
+      this.windNodes.lowGain &&
+      this.windNodes.midFilter &&
+      this.windNodes.midGain &&
+      this.windNodes.whistleFilter &&
+      this.windNodes.whistleGain &&
+      this.windNodes.panner
+    ) {
       let lowFreq = 95 + windI * 195 + gustShaped * (22 + windI * 250);
       let midFreq = 220 + windI * 440 + gustShaped * (45 + windI * 525);
       let whistleFreq = 500 + windI * 460 + gustShaped * (140 + windI * 310);
       const lowQ = 0.7 + windI * 0.85;
       const midQ = 0.85 + windI * 1.55;
 
-      let lowG = 0.045 + windCurve * 0.22 + gustShaped * (0.045 + Math.pow(windI, 1.15) * 0.72);
-      let midG = 0.012 + windCurve * 0.11 + gustShaped * (0.02 + Math.pow(windI, 1.2) * 0.54);
+      let lowG =
+        (0.045 + windCurve * 0.22 + gustShaped * (0.045 + Math.pow(windI, 1.15) * 0.72)) *
+        windDuckTarget;
+      let midG =
+        (0.012 + windCurve * 0.11 + gustShaped * (0.02 + Math.pow(windI, 1.2) * 0.54)) *
+        windDuckTarget;
       let whistleG = Math.max(0, windI - 0.32) * Math.pow(gustShaped, 1.9) * 0.22;
 
       if (windVar === 'b') {
-        // Dune Reeds: gentle distant grass whisper at 0%, airy brush rustle in gusts
         lowFreq *= 1.18;
         midFreq = 460 + windI * 940 + gustShaped * (90 + windI * 810);
         midG *= 1.25;
         lowG *= 0.62;
         whistleG *= 0.45;
       } else if (windVar === 'c') {
-        // Deep Draft: ultra-soft barometric air at 0%, deep cliff draft in storms, no whistle
         lowFreq = 72 + windI * 118 + gustShaped * (18 + windI * 150);
         midFreq = 155 + windI * 225 + gustShaped * (28 + windI * 140);
         lowG *= 1.25;
@@ -1406,32 +1610,103 @@ export class CoastalAudioEngine {
       this.setWorkletParam('rainBubbleGain', 0, now, 0.12);
     }
 
-    // 4. Wave-coupled Shoreline Gravel (A: Shingle Wash, B: Pebble Beach, C: Cove Cobbles — pure stone, no foam)
+    // 4. 4-Phase Hydraulic Swash-Locked Shoreline Gravel (Conan ARMA + Cook PhISM + Thorne D^-0.9)
     const gravelCfg = this.mix.gravel;
     const gravelI = gravelCfg.intensity / 100;
     const gravelVar: LayerVariant = gravelCfg.variant || 'a';
-    if (this.gravelNodes && gravelCfg.enabled) {
-      const drive = wavesCfg.enabled
-        ? backwashEnergy
-        : 0.4 + 0.4 * Math.sin(t * 0.58) * Math.sin(t * 0.23 + 0.7);
-      const shingleMult = gravelVar === 'b' ? 0.92 : gravelVar === 'c' ? 1.15 : 1.05;
-      const rattleMult = gravelVar === 'b' ? 1.05 : gravelVar === 'c' ? 1.4 : 0.78;
+    const gravelVarIdx = gravelVar === 'b' ? 1 : gravelVar === 'c' ? 2 : 0;
 
-      const shingleTarget = (0.008 + Math.pow(drive, 1.3) * (0.14 + gravelI * 0.34)) * shingleMult;
-      const rattleTarget = (0.008 + Math.pow(drive, 1.45) * (0.12 + gravelI * 0.3)) * rattleMult;
+    if (gravelCfg.enabled && gravelCfg.level > 0) {
+      let swashVel = 0;
+      let swashDepth = 0.45;
+      let swashPhase = 0.5;
 
-      this.gravelNodes.shingleGain.gain.setTargetAtTime(shingleTarget, now, 0.12);
-      this.gravelNodes.rattleGain.gain.setTargetAtTime(rattleTarget, now, 0.12);
+      if (wavesCfg.enabled && this.activeWaves.length > 0) {
+        // Derive signed shore-normal velocity v(t) in [-1,+1], water depth h(t) in [0,1], and phase phi
+        const leadWave = this.activeWaves[this.activeWaves.length - 1];
+        const u = Math.max(0, Math.min(1, (now - leadWave.startTime) / leadWave.duration));
+        const lagStart = Math.min(0.68, leadWave.peakRatio + 1.05 / Math.max(4.5, leadWave.duration));
 
-      if (drive > 0.18 && now >= this.nextGravelClusterAt) {
-        this.spawnPebbleCluster(now, gravelI, drive, gravelVar);
-        const gapBase = gravelVar === 'b' ? 0.29 : gravelVar === 'c' ? 0.36 : 0.26;
-        const gap = (gapBase - gravelI * 0.17) * (0.5 + Math.random() * 1.1);
-        this.nextGravelClusterAt = now + Math.max(0.055, gap);
+        if (u < leadWave.peakRatio * 0.55) {
+          // Phase 1: Breaking Bore (high water depth muffles clicks)
+          const p = u / Math.max(0.05, leadWave.peakRatio * 0.55);
+          swashPhase = p * 0.2;
+          swashVel = Math.min(1, (0.35 + p * 0.65) * leadWave.amplitude);
+          swashDepth = 0.78 + p * 0.22;
+        } else if (u < leadWave.peakRatio * 1.15) {
+          // Phase 2: Submerged Uprush (decelerating positive velocity, infiltrating depth)
+          const p =
+            (u - leadWave.peakRatio * 0.55) /
+            Math.max(0.05, leadWave.peakRatio * 0.6);
+          swashPhase = 0.2 + p * 0.25;
+          swashVel = Math.max(0.05, (1 - p) * 0.75 * leadWave.amplitude);
+          swashDepth = 0.68 - p * 0.42;
+        } else if (u < lagStart) {
+          // Phase 3: Runup Apex (brief natural quiet breath as water reverses & drains through bed)
+          const p = (u - leadWave.peakRatio * 1.15) / Math.max(0.04, lagStart - leadWave.peakRatio * 1.15);
+          swashPhase = 0.45 + p * 0.1;
+          swashVel = (0.5 - p) * 0.08;
+          swashDepth = 0.26 * (1 - p * 0.65);
+        } else {
+          // Phase 4: Exposed Backwash Drag (peak shingle prominence, thinning sheet exposes wet stones)
+          const bwU = (u - lagStart) / Math.max(0.05, 1 - lagStart);
+          swashPhase = 0.55 + bwU * 0.42;
+          const bwProfile = Math.sin(bwU * Math.PI) * Math.pow(1 - bwU, 0.32);
+          swashVel = -Math.min(1, bwProfile * (0.78 + Math.max(backwashEnergy, leadWave.amplitude) * 0.42));
+          swashDepth = Math.max(0.04, 0.22 * (1 - bwU * 0.82));
+        }
+      } else {
+        // Synthetic natural 9.4 s tidal swash cycle when Ocean Waves is muted
+        const cycle = (t / 9.4) % 1;
+        swashPhase = cycle;
+        if (cycle < 0.2) {
+          swashVel = 0.5 + (cycle / 0.2) * 0.4;
+          swashDepth = 0.85;
+        } else if (cycle < 0.45) {
+          const p = (cycle - 0.2) / 0.25;
+          swashVel = (1 - p) * 0.65;
+          swashDepth = 0.65 - p * 0.4;
+        } else if (cycle < 0.55) {
+          swashVel = 0;
+          swashDepth = 0.18;
+        } else {
+          const p = (cycle - 0.55) / 0.45;
+          swashVel = -Math.sin(p * Math.PI) * 0.82;
+          swashDepth = Math.max(0.05, 0.2 * (1 - p * 0.78));
+        }
       }
+
+      this.setActorsParam('gravelEnabled', 1, now, 0.05);
+      this.setActorsParam('gravelIntensity', gravelI, now, 0.16);
+      this.setActorsParam('gravelVariant', gravelVarIdx, now, 0.04);
+      this.setActorsParam('swashVel', swashVel, now, 0.08);
+      this.setActorsParam('swashDepth', swashDepth, now, 0.1);
+      this.setActorsParam('swashPhase', swashPhase, now, 0.08);
+
+      // Fallback when AudioWorklet is unavailable
+      if (!this.actorsWorklet && this.gravelNodes?.shingleGain && this.gravelNodes?.rattleGain) {
+        const drive = wavesCfg.enabled
+          ? backwashEnergy
+          : Math.max(0, -swashVel);
+        const shingleMult = gravelVar === 'b' ? 0.92 : gravelVar === 'c' ? 1.15 : 1.05;
+        const rattleMult = gravelVar === 'b' ? 1.05 : gravelVar === 'c' ? 1.4 : 0.78;
+        const shingleTarget = (0.008 + Math.pow(drive, 1.3) * (0.14 + gravelI * 0.34)) * shingleMult;
+        const rattleTarget = (0.008 + Math.pow(drive, 1.45) * (0.12 + gravelI * 0.3)) * rattleMult;
+        this.gravelNodes.shingleGain.gain.setTargetAtTime(shingleTarget, now, 0.12);
+        this.gravelNodes.rattleGain.gain.setTargetAtTime(rattleTarget, now, 0.12);
+
+        if (drive > 0.18 && now >= this.nextGravelClusterAt) {
+          this.spawnPebbleCluster(now, gravelI, drive, gravelVar);
+          const gapBase = gravelVar === 'b' ? 0.29 : gravelVar === 'c' ? 0.36 : 0.26;
+          const gap = (gapBase - gravelI * 0.17) * (0.5 + Math.random() * 1.1);
+          this.nextGravelClusterAt = now + Math.max(0.055, gap);
+        }
+      }
+    } else {
+      this.setActorsParam('gravelEnabled', 0, now, 0.06);
     }
 
-    // 5. Thunder
+    // 5. Thunder (4-Stage Fineberg-Walters-Reiss + 3D Tortuous Channel)
     const thunderCfg = this.mix.thunder;
     if (thunderCfg.enabled && thunderCfg.level > 0 && now >= this.nextThunderAt) {
       this.spawnThunderEvent(now);
@@ -1441,32 +1716,89 @@ export class CoastalAudioEngine {
       this.nextThunderAt = now + minGap + Math.random() * Math.max(4, maxGap - minGap);
     }
 
-    // 6. Birds
+    // 6. Seagulls (Mindlin RK4 Syrinx + Weibull-Hawkes Call-and-Response + Cross-Source Refractory)
     const birdsCfg = this.mix.birds;
+    this.setActorsParam('birdsEnabled', birdsCfg.enabled && birdsCfg.level > 0 ? 1 : 0, now, 0.05);
     if (birdsCfg.enabled && birdsCfg.level > 0 && now >= this.nextBirdAt) {
-      this.spawnCoastalBirdEvent(now);
-      const bi = birdsCfg.intensity / 100;
-      const spacingBase = bi > 0.68 ? 11 + bi * 12 : 9.5 - bi * 4.2;
-      this.nextBirdAt = now + spacingBase + Math.random() * 11;
+      if (now < this.gullSilentUntil) {
+        // Cross-source refractory rule: quiet after loud thunderclap
+        this.nextBirdAt = this.gullSilentUntil + 1.5 + Math.random() * 4.0;
+      } else if (now < this.foghornActiveUntil) {
+        // Defer close gull calls 4-5 s during active foghorn blasts
+        this.nextBirdAt = this.foghornActiveUntil + 2.5 + Math.random() * 2.8;
+      } else {
+        this.spawnCoastalBirdEvent(now, false);
+        const bi = birdsCfg.intensity / 100;
+        // Underdispersed Weibull renewal interval (k = 1.8) + bout refractory pacing
+        const meanInterval = bi > 0.72 ? 24 + (bi - 0.72) * 32 : 28 - bi * 14;
+        const uRand = Math.max(0.04, Math.min(0.98, Math.random()));
+        const weibullWait = meanInterval * Math.pow(-Math.log(1 - uRand), 1 / 1.8);
+        this.nextBirdAt = now + Math.max(10.5, Math.min(54, weibullWait));
+      }
     }
 
-    // 7. Realistic Foghorn & Cast-Bronze Harbor Bells
+    // 7. Pneumatic Foghorns (USCG/COLREG Cadences) & Cast-Bronze Harbor Bell Buoy (4-Tapper Roll ODE)
     const fogCfg = this.mix.foghorn;
     if (fogCfg.enabled && fogCfg.level > 0) {
       const fi = fogCfg.intensity / 100;
       const fogVar: LayerVariant = fogCfg.variant || 'a';
+      const fogVarIdx = fogVar === 'b' ? 1 : fogVar === 'c' ? 2 : 0;
+      const seaSwellDrive = wavesCfg.enabled
+        ? Math.min(1, 0.16 + wi * 0.48 + waveEnergy * 0.42)
+        : 0.2 + fi * 0.56;
+
+      this.setActorsParam('bellEnabled', 1, now, 0.06);
+      this.setActorsParam('bellIntensity', fi, now, 0.18);
+      this.setActorsParam('bellVariant', fogVarIdx, now, 0.05);
+      this.setActorsParam('seaSwell', seaSwellDrive, now, 0.2);
+
       if (now >= this.nextFoghornAt) {
-        this.spawnFoghornEvent(now, fi, fogVar);
-        const minGap = 24 - fi * 11;
-        const maxGap = 44 - fi * 18;
-        this.nextFoghornAt = now + minGap + Math.random() * (maxGap - minGap);
+        if (fogVar === 'a') {
+          // Authentic USCG Group-2 Coastal Lighthouse Cadence: 2.3s blast - 2.1s silent - 2.3s blast - ~24s silent
+          this.spawnFoghornEvent(now, fi, fogVar, 2.35);
+          if (this.foghornGroupStep === 0) {
+            this.foghornGroupStep = 1;
+            this.nextFoghornAt = now + 4.45;
+          } else {
+            this.foghornGroupStep = 0;
+            this.nextFoghornAt = now + (28 - fi * 10) + Math.random() * 6;
+          }
+        } else if (fogVar === 'b') {
+          // Authentic COLREG Rule 35 Vessel Underway / Restricted in Fog (prolonged 4.4s + optional 2 short 1.1s)
+          if (this.foghornGroupStep === 0) {
+            this.spawnFoghornEvent(now, fi, fogVar, 4.3);
+            if (fi > 0.48 && Math.random() < 0.6) {
+              this.foghornGroupStep = 1;
+              this.nextFoghornAt = now + 5.7;
+            } else {
+              this.nextFoghornAt = now + (36 - fi * 13) + Math.random() * 12;
+            }
+          } else if (this.foghornGroupStep === 1) {
+            this.spawnFoghornEvent(now, fi, fogVar, 1.15);
+            this.foghornGroupStep = 2;
+            this.nextFoghornAt = now + 2.3;
+          } else {
+            this.spawnFoghornEvent(now, fi, fogVar, 1.15);
+            this.foghornGroupStep = 0;
+            this.nextFoghornAt = now + (38 - fi * 14) + Math.random() * 14;
+          }
+        } else {
+          // Variant C: Single-blast offshore headland / steam chime (15-38 s coastal cycle)
+          this.foghornGroupStep = 0;
+          this.spawnFoghornEvent(now, fi, fogVar, 3.0 + Math.random() * 0.9);
+          this.nextFoghornAt = now + (26 - fi * 10) + Math.random() * 12;
+        }
       }
-      if (now >= this.nextBellAt) {
+
+      // Fallback bell timer only when off-thread 200 Hz 4-tapper roll ODE worklet is unavailable
+      if (!this.actorsWorklet && now >= this.nextBellAt) {
         this.spawnHarborBellEvent(now, fi, fogVar);
         const minGap = 7.5 - fi * 3.8;
         const maxGap = 16 - fi * 7.5;
         this.nextBellAt = now + minGap + Math.random() * Math.max(2.5, maxGap - minGap);
       }
+    } else {
+      this.setActorsParam('bellEnabled', 0, now, 0.08);
     }
   }
 
@@ -1836,249 +2168,385 @@ export class CoastalAudioEngine {
     }
   }
 
+  /**
+   * 4-Stage Physically Grounded Coastal Thunder Synthesizer
+   * (Fineberg, Walters & Reiss AES 2022 + A. A. Few 1969 weak-shock N-wave broadening
+   * + 3D tortuous channel polyline + coastal marine temperature-inversion ducting):
+   * - Stage 1: Pre-strike electrical leader crackle (<800 m) + multi-stroke downward-stepping claps
+   * - Stage 2: 3D tortuous 14-18 segment lightning channel arrival bank (slant range, azimuth, sin^2 directivity)
+   * - Stage 3: Undulating Rumbler (noise amplitude-modulated by 2.5-4.8 Hz low-passed noise) + inversion tail
+   * - Stage 4: Sub-Bass Deepener with mandatory hard 30 Hz HPF + Few distance-shifted N-wave peak
+   */
   private spawnThunderEvent(time: number): void {
-    if (!this.ctx || !this.thunderOutGain || !this.brownBufferA || !this.pinkBufferA) return;
+    if (
+      !this.ctx ||
+      !this.thunderOutGain ||
+      !this.brownBufferA ||
+      !this.pinkBufferA ||
+      !this.whiteBuffer
+    ) {
+      return;
+    }
     const ctx = this.ctx;
     const intensity = this.mix.thunder.intensity / 100;
     const variant: LayerVariant = this.mix.thunder.variant || 'a';
 
-    this.telemetry.lightningFlash = Math.min(
+    // Distance regime (km) governing Few N-wave stretching, ISO 9613-1 air absorption & crack brightness
+    const distKm =
+      variant === 'b'
+        ? Math.max(0.22, 1.35 - intensity * 0.98 + (Math.random() - 0.5) * 0.25)
+        : variant === 'c'
+          ? 5.2 + (1 - intensity) * 6.2 + Math.random() * 2.5
+          : Math.max(0.45, 3.6 - intensity * 2.75 + (Math.random() - 0.5) * 0.7);
+
+    const flashStrength = Math.min(
       1,
-      (variant === 'c' ? 0.22 : 0.38) + intensity * 0.62,
+      (variant === 'c' ? 0.22 : variant === 'b' ? 0.52 : 0.36) +
+        intensity * 0.52 * Math.max(0.35, 1.1 - distKm * 0.07),
     );
+    this.telemetry.lightningFlash = flashStrength;
     this.telemetry.lastThunderAt = performance.now();
 
-    const arrivalDelay = variant === 'b' ? 0.08 : (1 - intensity) * 1.1 + 0.14;
+    // Compact perceptual onset delay after visual flash (capped so audition/listening feels responsive)
+    const arrivalDelay = variant === 'b' ? 0.08 : Math.min(1.45, 0.14 + distKm * 0.14);
     const start = time + arrivalDelay;
-    const pan = (Math.random() - 0.5) * 1.15;
+    const basePan = (Math.random() - 0.5) * (distKm > 4 ? 0.75 : 1.15);
 
-    const panner = ctx.createStereoPanner();
-    panner.pan.value = pan;
-    panner.connect(this.thunderOutGain);
-
-    // Upper-cloud crackle for Cloud Crack (B) or intense Barometric Roll (A)
-    if ((variant === 'b' && intensity > 0.15) || (variant === 'a' && intensity > 0.48)) {
-      const crackSrc = ctx.createBufferSource();
-      crackSrc.buffer = this.pinkBufferA;
-      const crackFilter = ctx.createBiquadFilter();
-      crackFilter.type = 'bandpass';
-      crackFilter.frequency.setValueAtTime(
-        (variant === 'b' ? 380 : 240) + intensity * 460,
-        start,
-      );
-      crackFilter.frequency.exponentialRampToValueAtTime(95, start + 1.5);
-      crackFilter.Q.value = 0.85;
-
-      const crackGain = ctx.createGain();
-      const crackPeak =
-        variant === 'b' ? 0.32 + intensity * 0.65 : (intensity - 0.42) * 0.78;
-      crackGain.gain.setValueAtTime(0.0001, start);
-      crackGain.gain.linearRampToValueAtTime(crackPeak, start + 0.06);
-      crackGain.gain.exponentialRampToValueAtTime(0.0001, start + 1.9);
-
-      crackSrc.connect(crackFilter);
-      crackFilter.connect(crackGain);
-      crackGain.connect(panner);
-      crackSrc.start(start, Math.random() * 6, 2.05);
+    // Scene choreography: duck surf sub-bass by ~4 dB and trigger 12-16 s gull-silence window
+    if (distKm < 4.5 || intensity > 0.45) {
+      this.thunderDuckUntil = Math.max(this.thunderDuckUntil, start + 2.4 + intensity * 1.4);
+      this.gullSilentUntil = Math.max(this.gullSilentUntil, start + 12 + Math.random() * 5);
     }
 
-    const rolls = variant === 'c' ? 4 : 3 + Math.floor(Math.random() * 3);
-    for (let r = 0; r < rolls; r++) {
-      const offset = start + r * (0.65 + Math.random() * 1.05);
-      const dur = (variant === 'c' ? 3.2 : 2.4) + Math.random() * 3.4;
+    // ISO 9613-1 distance air-absorption ceiling for cracks/tears
+    const isoCrackLp = Math.max(220, Math.min(6200, 5600 * Math.exp(-distKm * 0.52)));
+
+    // --- STAGE 1: Pre-Strike Electrical Leader Crackle (< 0.85 km) & Multi-Stroke Claps ---
+    if (distKm < 0.85 && variant !== 'c') {
+      const prePanner = ctx.createStereoPanner();
+      prePanner.pan.value = basePan;
+      prePanner.connect(this.thunderOutGain);
+
+      const crackles = 3 + Math.floor(Math.random() * 4);
+      const leaderSpan = 0.035 + Math.random() * 0.075;
+      for (let c = 0; c < crackles; c++) {
+        const onset = Math.max(time + 0.01, start - leaderSpan + (c / crackles) * leaderSpan * 0.9);
+        const src = ctx.createBufferSource();
+        src.buffer = this.whiteBuffer;
+        const bp = ctx.createBiquadFilter();
+        bp.type = 'bandpass';
+        bp.frequency.value = 2600 + Math.random() * 3800;
+        bp.Q.value = 2.6 + Math.random() * 2.4;
+        const g = ctx.createGain();
+        const peak = (0.08 + Math.random() * 0.14) * (1 - distKm) * (0.65 + intensity * 0.5);
+        g.gain.setValueAtTime(0.0001, onset);
+        g.gain.linearRampToValueAtTime(peak, onset + 0.0018);
+        g.gain.exponentialRampToValueAtTime(0.0001, onset + 0.014 + Math.random() * 0.014);
+
+        src.connect(bp);
+        bp.connect(g);
+        g.connect(prePanner);
+        const isLast = c === crackles - 1;
+        src.onended = () => {
+          src.disconnect();
+          bp.disconnect();
+          g.disconnect();
+          if (isLast) prePanner.disconnect();
+        };
+        src.start(onset, Math.random() * 5, 0.036);
+      }
+    }
+
+    // Multi-stroke claps (~62% emit 1-2 primary claps) stepping downward in frequency
+    if (distKm < 4.8 && variant !== 'c') {
+      const strokes = Math.random() < 0.62 ? (Math.random() < 0.55 ? 2 : 1) : 3;
+      for (let s = 0; s < strokes; s++) {
+        const onset = start + s * (0.14 + Math.random() * 0.24);
+        const isEven = s % 2 === 0;
+        const src = ctx.createBufferSource();
+        src.buffer = isEven ? this.pinkBufferA : this.whiteBuffer;
+
+        const hp = ctx.createBiquadFilter();
+        hp.type = 'highpass';
+        hp.frequency.value = 85;
+
+        const bp = ctx.createBiquadFilter();
+        bp.type = 'bandpass';
+        const fcStart = Math.min(isoCrackLp, (variant === 'b' ? 920 : 540) * Math.pow(0.76, s) + intensity * 420);
+        bp.frequency.setValueAtTime(fcStart, onset);
+        bp.frequency.exponentialRampToValueAtTime(Math.max(95, fcStart * 0.28), onset + 0.65);
+        bp.Q.value = 0.75;
+
+        const g = ctx.createGain();
+        const clapPeak =
+          (variant === 'b' ? 0.44 : 0.26) *
+          Math.pow(0.74, s) *
+          (0.55 + intensity * 0.65) *
+          Math.max(0.25, 1.15 - distKm * 0.2);
+        const dur = 0.35 + Math.random() * 0.45;
+        g.gain.setValueAtTime(0.0001, onset);
+        g.gain.linearRampToValueAtTime(clapPeak, onset + (distKm < 0.9 ? 0.006 : 0.024));
+        g.gain.exponentialRampToValueAtTime(0.0001, onset + dur);
+
+        const pan = ctx.createStereoPanner();
+        pan.pan.value = Math.max(-0.85, Math.min(0.85, basePan + (Math.random() - 0.5) * 0.16));
+
+        src.connect(hp);
+        hp.connect(bp);
+        bp.connect(g);
+        g.connect(pan);
+        pan.connect(this.thunderOutGain);
+        src.onended = () => {
+          src.disconnect();
+          hp.disconnect();
+          bp.disconnect();
+          g.disconnect();
+          pan.disconnect();
+        };
+        src.start(onset, Math.random() * 6, dur + 0.05);
+      }
+    }
+
+    // --- STAGE 2: 3D Tortuous Lightning Channel Arrival Bank (14-18 macro-segments) ---
+    const segCount = variant === 'c' ? 10 : 14 + Math.floor(Math.random() * 4);
+    const baseDistM = distKm * 1000;
+    const baseAz = basePan * 1.05;
+    let xM = baseDistM * Math.sin(baseAz);
+    let yM = baseDistM * Math.cos(baseAz);
+    let zM = 120;
+    const segs: Array<{r: number; az: number; directivity: number}> = [];
+    let rMin = Infinity;
+
+    for (let k = 0; k < segCount; k++) {
+      const dx = (Math.random() - 0.5) * 340;
+      const dy = (Math.random() - 0.5) * 280;
+      const dz = 160 + Math.random() * 210;
+      const nx = xM + dx;
+      const ny = yM + dy;
+      const nz = zM + dz;
+      const mx = 0.5 * (xM + nx);
+      const my = 0.5 * (yM + ny);
+      const mz = 0.5 * (zM + nz);
+      const r = Math.sqrt(mx * mx + my * my + mz * mz);
+      if (r < rMin) rMin = r;
+
+      // Broadside cylindrical segment radiation: sin^2(psi_k)
+      const segLen = Math.sqrt(dx * dx + dy * dy + dz * dz) || 1;
+      const cosPsi = Math.abs((dx * mx + dy * my + dz * mz) / (segLen * Math.max(1, r)));
+      const sin2Psi = Math.max(0.14, 1.0 - cosPsi * cosPsi);
+      const az = Math.atan2(mx, Math.max(120, Math.abs(my)));
+
+      segs.push({r, az, directivity: sin2Psi});
+      xM = nx;
+      yM = ny;
+      zM = nz;
+    }
+
+    let maxArrivalOffset = 0;
+    for (let k = 0; k < segs.length; k++) {
+      const seg = segs[k];
+      // Compress extreme vertical spread gently so distant rumbles stay cohesive
+      const rawOffset = (seg.r - rMin) / 343.0;
+      const tOffset = Math.min(7.5, rawOffset * 0.72);
+      if (tOffset > maxArrivalOffset) maxArrivalOffset = tOffset;
+      const segOnset = start + tOffset;
+
+      // Only spawn audible segment tears for broadside or nearby segments (keeps node budget crisp)
+      if (seg.directivity < 0.25 && k % 2 === 1) continue;
+
       const src = ctx.createBufferSource();
-      src.buffer = this.brownBufferA;
+      src.buffer = this.pinkBufferA;
+
+      const hp = ctx.createBiquadFilter();
+      hp.type = 'highpass';
+      hp.frequency.value = 65;
 
       const lp = ctx.createBiquadFilter();
       lp.type = 'lowpass';
-      const baseCut = variant === 'c' ? 54 + intensity * 42 : 70 + intensity * 96;
-      const cutoff = baseCut * Math.pow(0.84, r);
-      lp.frequency.setValueAtTime(cutoff * 1.22, offset);
-      lp.frequency.exponentialRampToValueAtTime(Math.max(36, cutoff * 0.55), offset + dur);
+      const segKm = seg.r / 1000;
+      const segCut = Math.max(135, Math.min(1450, 1650 * Math.exp(-segKm * 0.34) * (0.75 + Math.random() * 0.45)));
+      lp.frequency.setValueAtTime(segCut, segOnset);
+      lp.frequency.exponentialRampToValueAtTime(Math.max(85, segCut * 0.48), segOnset + 0.55);
+      lp.Q.value = 0.65;
 
       const g = ctx.createGain();
-      const peak =
-        (variant === 'c' ? 0.42 : 0.48 + intensity * 0.62) *
-        Math.pow(0.76, r) *
-        (0.75 + Math.random() * 0.4);
-      g.gain.setValueAtTime(0.0001, offset);
-      g.gain.linearRampToValueAtTime(peak, offset + 0.35 + Math.random() * 0.35);
-      g.gain.exponentialRampToValueAtTime(0.0001, offset + dur);
+      const segDur = 0.28 + Math.random() * 0.46 + segKm * 0.06;
+      const segPeak =
+        (variant === 'c' ? 0.14 : 0.24 + intensity * 0.22) *
+        seg.directivity *
+        Math.min(1.0, (rMin / Math.max(250, seg.r)) * 1.1) *
+        (0.65 + Math.random() * 0.55);
+      g.gain.setValueAtTime(0.0001, segOnset);
+      g.gain.linearRampToValueAtTime(segPeak, segOnset + 0.03 + segKm * 0.008);
+      g.gain.exponentialRampToValueAtTime(0.0001, segOnset + segDur);
 
-      src.connect(lp);
+      const pan = ctx.createStereoPanner();
+      pan.pan.value = Math.max(-0.88, Math.min(0.88, seg.az * 0.85));
+
+      src.connect(hp);
+      hp.connect(lp);
       lp.connect(g);
-      g.connect(panner);
-      src.start(offset, Math.random() * 9, dur + 0.15);
+      g.connect(pan);
+      pan.connect(this.thunderOutGain);
+      src.onended = () => {
+        src.disconnect();
+        hp.disconnect();
+        lp.disconnect();
+        g.disconnect();
+        pan.disconnect();
+      };
+      src.start(segOnset, Math.random() * 7, segDur + 0.08);
     }
+
+    // --- STAGE 3: Undulating Rolling Tail (Rumbler) + Marine Inversion Ducting ---
+    const inversionFactor = variant === 'c' ? 0.92 : variant === 'a' ? 0.48 : 0.22;
+    const rumblerDur = Math.min(
+      21,
+      Math.max(7.2, maxArrivalOffset + 6.8 + inversionFactor * 7.2 + Math.random() * 2.5),
+    );
+    const rumblerSrc = ctx.createBufferSource();
+    rumblerSrc.buffer = this.brownBufferA;
+    rumblerSrc.loop = true;
+
+    const rumblerHp = ctx.createBiquadFilter();
+    rumblerHp.type = 'highpass';
+    rumblerHp.frequency.value = 34; // Keeps Rumbler clean above Deepener floor
+
+    const rumblerLp = ctx.createBiquadFilter();
+    rumblerLp.type = 'lowpass';
+    const rumblerCut =
+      variant === 'c' ? 115 + intensity * 45 : Math.max(105, 250 - distKm * 22 + intensity * 65);
+    rumblerLp.frequency.setValueAtTime(rumblerCut, start);
+    rumblerLp.frequency.exponentialRampToValueAtTime(Math.max(68, rumblerCut * 0.52), start + rumblerDur);
+    rumblerLp.Q.value = 0.65;
+
+    // Fineberg et al. undulating modulation: WN2 filtered at 2.5-4.5 Hz modulating Rumbler gain
+    const modSrc = ctx.createBufferSource();
+    modSrc.buffer = this.pinkBufferA;
+    modSrc.loop = true;
+    const modLp = ctx.createBiquadFilter();
+    modLp.type = 'lowpass';
+    modLp.frequency.value = 2.6 + Math.random() * 2.0;
+    const modDepth = ctx.createGain();
+    modDepth.gain.value = 0.42;
+
+    const rumblerModGain = ctx.createGain();
+    rumblerModGain.gain.value = 0.65;
+
+    const rumblerEnv = ctx.createGain();
+    const rumblerPeak = (variant === 'c' ? 0.48 : 0.42 + intensity * 0.36) * (0.9 + inversionFactor * 0.25);
+    rumblerEnv.gain.setValueAtTime(0.0001, start);
+    rumblerEnv.gain.linearRampToValueAtTime(rumblerPeak, start + 0.42 + distKm * 0.08);
+    rumblerEnv.gain.setTargetAtTime(rumblerPeak * 0.52, start + 1.8, rumblerDur * 0.22);
+    rumblerEnv.gain.exponentialRampToValueAtTime(0.0001, start + rumblerDur);
+
+    const rumblerPan = ctx.createStereoPanner();
+    rumblerPan.pan.value = basePan * (variant === 'c' ? 0.3 : 0.55);
+
+    modSrc.connect(modLp);
+    modLp.connect(modDepth);
+    modDepth.connect(rumblerModGain.gain);
+
+    rumblerSrc.connect(rumblerHp);
+    rumblerHp.connect(rumblerLp);
+    rumblerLp.connect(rumblerModGain);
+    rumblerModGain.connect(rumblerEnv);
+    rumblerEnv.connect(rumblerPan);
+    rumblerPan.connect(this.thunderOutGain);
+
+    rumblerSrc.onended = () => {
+      rumblerSrc.disconnect();
+      modSrc.disconnect();
+      modLp.disconnect();
+      modDepth.disconnect();
+      rumblerHp.disconnect();
+      rumblerLp.disconnect();
+      rumblerModGain.disconnect();
+      rumblerEnv.disconnect();
+      rumblerPan.disconnect();
+    };
+    modSrc.start(start, Math.random() * 5);
+    modSrc.stop(start + rumblerDur + 0.12);
+    rumblerSrc.start(start, Math.random() * 8);
+    rumblerSrc.stop(start + rumblerDur + 0.12);
+
+    // --- STAGE 4: Sub-Bass Foundation (Deepener) — Hard 30 Hz HPF + Few Weak-Shock Broadening ---
+    // Few (1969): tau(r) ~ r^(1/4), shifting 50 kJ/m peak from ~81 Hz @ 0.2 km down to ~32 Hz @ 8 km
+    const fewPeakHz = Math.max(33, Math.min(82, 81 * Math.pow(0.2 / Math.max(0.18, distKm), 0.25)));
+    const deepDur = Math.min(13, 4.6 + distKm * 0.75 + inversionFactor * 3.2);
+
+    const deepSrc = ctx.createBufferSource();
+    deepSrc.buffer = this.brownBufferA;
+    deepSrc.loop = true;
+
+    // Mandatory 30 Hz HPF (Fineberg et al. post-listening-test fix eliminating infrasonic distortion)
+    const deepHp = ctx.createBiquadFilter();
+    deepHp.type = 'highpass';
+    deepHp.frequency.value = 30;
+    deepHp.Q.value = 0.707;
+
+    const deepPeak = ctx.createBiquadFilter();
+    deepPeak.type = 'peaking';
+    deepPeak.frequency.value = fewPeakHz;
+    deepPeak.Q.value = 1.45;
+    deepPeak.gain.value = 5.5;
+
+    const deepLp = ctx.createBiquadFilter();
+    deepLp.type = 'lowpass';
+    deepLp.frequency.value = variant === 'c' ? 92 : 125;
+    deepLp.Q.value = 0.7;
+
+    const deepEnv = ctx.createGain();
+    const deepAmp = (variant === 'c' ? 0.54 : 0.5 + intensity * 0.45);
+    deepEnv.gain.setValueAtTime(0.0001, start);
+    deepEnv.gain.linearRampToValueAtTime(deepAmp, start + 0.24 + distKm * 0.05);
+    deepEnv.gain.exponentialRampToValueAtTime(0.0001, start + deepDur);
+
+    deepSrc.connect(deepHp);
+    deepHp.connect(deepPeak);
+    deepPeak.connect(deepLp);
+    deepLp.connect(deepEnv);
+    deepEnv.connect(this.thunderOutGain);
+    deepSrc.onended = () => {
+      deepSrc.disconnect();
+      deepHp.disconnect();
+      deepPeak.disconnect();
+      deepLp.disconnect();
+      deepEnv.disconnect();
+    };
+    deepSrc.start(start, Math.random() * 9);
+    deepSrc.stop(start + deepDur + 0.12);
   }
 
   /**
-   * Realistic Coastal Bird & Seagull Syrinx Synthesizer:
-   * Uses authentic lower gull fundamentals (580-860Hz) with rich harmonic partials,
-   * turbulent raspy syrinx breath noise, dual parallel vocal-tract formants (F1 ~1.3kHz, F2 ~2.6kHz),
-   * ragged vocal-fold AM roughness, and open-air distance filtering so calls sound like real seabirds
-   * over the water instead of electronic oscillator whistles.
+   * Physically Grounded Coastal Seagull & Shorebird Engine:
+   * Primary path dispatches parameters to the off-thread Dual-Voice Takens-Bogdanov Mindlin RK4
+   * avian syrinx + Hardouin (2014) open-open uniform tracheal waveguide + OEC Helmholtz resonance +
+   * conical beak-gape HPF + flying Doppler flyby (11.3-14.5 m/s) + Weibull-Hawkes answering flock.
+   * Bright open-sky timbre is preserved across all three variants.
    */
-  private spawnCoastalBirdEvent(time: number): void {
+  private spawnCoastalBirdEvent(time: number, isManualAudition = false): void {
     if (!this.ctx || !this.birdsOutGain || !this.pinkBufferA || !this.brassCurve) return;
     const ctx = this.ctx;
     const intensity = this.mix.birds.intensity / 100;
     const variant: LayerVariant = this.mix.birds.variant || 'a';
 
-    const pan = (Math.random() - 0.5) * (variant === 'c' ? 1.55 : 1.35);
-    const distanceAtten =
-      variant === 'c' ? 0.36 + Math.random() * 0.3 : 0.5 + Math.random() * 0.45;
-
-    const panner = ctx.createStereoPanner();
-    panner.pan.value = pan;
-    panner.connect(this.birdsOutGain);
-
-    // Helper: Synthesize one realistic raspy gull cry ("kyow" / "ha")
-    const spawnGullCry = (
-      onset: number,
-      dur: number,
-      fStart: number,
-      fPeak: number,
-      fEnd: number,
-      peakTimeRatio: number,
-      gainScale: number,
-      farMuffle: boolean,
-    ) => {
-      // Bright open-sky vocal tract: dual higher formants + crisp air shelf + clean harmonic sparkle
-      const syrinxSum = ctx.createGain();
-      syrinxSum.gain.value = 0.85;
-
-      const shaper = ctx.createWaveShaper();
-      shaper.curve = this.brassCurve!;
-
-      const f1 = ctx.createBiquadFilter();
-      f1.type = 'bandpass';
-      f1.frequency.setValueAtTime(1850 + Math.random() * 340, onset);
-      f1.frequency.linearRampToValueAtTime(1480, onset + dur);
-      f1.Q.value = 2.4;
-
-      const f2 = ctx.createBiquadFilter();
-      f2.type = 'bandpass';
-      f2.frequency.setValueAtTime(3550 + Math.random() * 580, onset);
-      f2.frequency.linearRampToValueAtTime(2850, onset + dur);
-      f2.Q.value = 2.8;
-
-      const airHp = ctx.createBiquadFilter();
-      airHp.type = 'highpass';
-      airHp.frequency.value = 880;
-
-      const brightShelf = ctx.createBiquadFilter();
-      brightShelf.type = 'highshelf';
-      brightShelf.frequency.value = 2900;
-      brightShelf.gain.value = farMuffle ? 2.5 : 5.5;
-
-      const airLp = ctx.createBiquadFilter();
-      airLp.type = 'lowpass';
-      airLp.frequency.value = (farMuffle ? 4600 : 6800) - intensity * 800;
-
-      // Subtle organic breeze shimmer instead of heavy low rasp
-      const raspOsc = ctx.createOscillator();
-      const raspDepth = ctx.createGain();
-      raspOsc.type = 'sine';
-      raspOsc.frequency.value = 28 + Math.random() * 14;
-      raspDepth.gain.value = 0.08;
-
-      const envGain = ctx.createGain();
-      const peakAmp = 0.24 * distanceAtten * gainScale;
-      envGain.gain.setValueAtTime(0.0001, onset);
-      envGain.gain.linearRampToValueAtTime(
-        peakAmp,
-        onset + dur * Math.max(0.08, peakTimeRatio * 0.7),
-      );
-      envGain.gain.setValueAtTime(
-        peakAmp * 0.88,
-        onset + dur * Math.min(0.65, peakTimeRatio + 0.14),
-      );
-      envGain.gain.exponentialRampToValueAtTime(0.0001, onset + dur);
-
-      raspOsc.connect(raspDepth);
-      raspDepth.connect(envGain.gain);
-
-      syrinxSum.connect(shaper);
-      shaper.connect(f1);
-      shaper.connect(f2);
-      f1.connect(airHp);
-      f2.connect(airHp);
-      airHp.connect(brightShelf);
-      brightShelf.connect(airLp);
-      airLp.connect(envGain);
-      envGain.connect(panner);
-
-      // Dual slightly detuned bright syrinx membranes
-      const membraneRatios = [1.0, 1.005];
-      for (const ratio of membraneRatios) {
-        const osc = ctx.createOscillator();
-        osc.type = 'sawtooth';
-        osc.frequency.setValueAtTime(fStart * ratio, onset);
-        osc.frequency.exponentialRampToValueAtTime(fPeak * ratio, onset + dur * peakTimeRatio);
-        osc.frequency.exponentialRampToValueAtTime(fEnd * ratio, onset + dur);
-
-        const og = ctx.createGain();
-        og.gain.value = 0.48;
-        osc.connect(og);
-        og.connect(syrinxSum);
-        osc.start(onset);
-        osc.stop(onset + dur + 0.05);
-      }
-
-      // Bright airy breath noise in the upper gull sheen band
-      const breathSrc = ctx.createBufferSource();
-      breathSrc.buffer = this.pinkBufferA!;
-      const breathBp = ctx.createBiquadFilter();
-      breathBp.type = 'bandpass';
-      breathBp.frequency.value = 3400 + Math.random() * 900;
-      breathBp.Q.value = 1.2;
-      const breathG = ctx.createGain();
-      breathG.gain.value = 0.34;
-      breathSrc.connect(breathBp);
-      breathBp.connect(breathG);
-      breathG.connect(syrinxSum);
-      breathSrc.start(onset, Math.random() * 6, dur + 0.04);
-
-      raspOsc.start(onset);
-      raspOsc.stop(onset + dur + 0.05);
-    };
-
-    // Variant B: Bright coastal Laughing Gull descending phrases
-    if (variant === 'b') {
-      const base = 1040 + Math.random() * 190;
-      const barks = 4 + Math.floor(Math.random() * 3);
-      let cursor = time;
-      for (let i = 0; i < barks; i++) {
-        const isFirst = i === 0;
-        const dur = isFirst ? 0.34 + Math.random() * 0.09 : 0.14 + Math.random() * 0.05;
-        const pitchDrop = Math.pow(0.93, i);
-        spawnGullCry(
-          cursor,
-          dur,
-          base * 0.88 * pitchDrop,
-          base * 1.2 * pitchDrop,
-          base * 0.72 * pitchDrop,
-          0.25,
-          1 - i * 0.09,
-          false,
-        );
-        cursor += dur + (isFirst ? 0.13 : 0.07 + Math.random() * 0.035);
-      }
-      return;
-    }
-
-    // Variant C: Bright shoreline sandpiper peeps or bright distant gull
-    if (variant === 'c' && Math.random() < 0.48) {
+    // Bright shoreline sandpiper peeps (42% of Variant C calls)
+    if (variant === 'c' && !isManualAudition && Math.random() < 0.42) {
+      const pan = (Math.random() - 0.5) * 1.5;
+      const distAtten = 0.4 + Math.random() * 0.28;
+      const panner = ctx.createStereoPanner();
+      panner.pan.value = pan;
+      panner.connect(this.birdsOutGain);
       const peeps = 3 + Math.floor(Math.random() * 3);
       const base = 3350 + Math.random() * 750;
       for (let i = 0; i < peeps; i++) {
-        const onset = time + i * (0.17 + Math.random() * 0.06);
+        const onset = time + i * (0.165 + Math.random() * 0.055);
         const osc = ctx.createOscillator();
         const g = ctx.createGain();
         const lp = ctx.createBiquadFilter();
         lp.type = 'lowpass';
-        lp.frequency.value = 6200;
+        lp.frequency.value = 6400;
 
         osc.type = 'sine';
         osc.frequency.setValueAtTime(base * 0.94, onset);
@@ -2086,171 +2554,570 @@ export class CoastalAudioEngine {
         osc.frequency.exponentialRampToValueAtTime(base * 0.9, onset + 0.11);
 
         g.gain.setValueAtTime(0.0001, onset);
-        g.gain.linearRampToValueAtTime(0.085 * distanceAtten * (1 - i * 0.09), onset + 0.015);
+        g.gain.linearRampToValueAtTime(0.088 * distAtten * (1 - i * 0.09), onset + 0.014);
         g.gain.exponentialRampToValueAtTime(0.0001, onset + 0.12);
 
         osc.connect(lp);
         lp.connect(g);
         g.connect(panner);
+        const isLast = i === peeps - 1;
+        osc.onended = () => {
+          osc.disconnect();
+          lp.disconnect();
+          g.disconnect();
+          if (isLast) panner.disconnect();
+        };
         osc.start(onset);
         osc.stop(onset + 0.14);
       }
       return;
     }
 
-    // Variant A (Bright Herring Gull cries) & Variant C far bay gull
-    const base = 960 + Math.random() * 240;
-    const count = variant === 'c' ? 1 : Math.random() < 0.45 ? 1 : 2;
-    let cursor = time;
-    for (let c = 0; c < count; c++) {
-      const dur = 0.48 + Math.random() * 0.28;
-      const pitchShift = c === 0 ? 1.0 : 0.95;
-      spawnGullCry(
-        cursor,
-        dur,
-        base * 0.82 * pitchShift,
-        base * 1.24 * pitchShift,
-        base * 0.64 * pitchShift,
-        0.22,
-        1 - c * 0.16,
-        variant === 'c',
-      );
-      cursor += dur + 0.32 + Math.random() * 0.22;
+    // Primary Path: Off-thread Dual-Voice Mindlin RK4 Avian Syrinx AudioWorklet
+    if (this.actorsWorklet) {
+      const flyDir = Math.random() < 0.5 ? 1 : -1;
+      const speed = (11.3 + Math.random() * 3.2) * flyDir; // GPS Herring Gull speed 11.3-14.5 m/s
+      const panCenter = (Math.random() - 0.5) * 1.15;
+
+      const scheduleMindlinGull = (
+        at: number,
+        callType: 'kyow' | 'long' | 'mew' | 'kek',
+        isDistant: boolean,
+        bearing: number,
+      ) => {
+        const yDist = isDistant ? 52 + Math.random() * 32 : 20 + Math.random() * 18;
+        const zAlt = isDistant ? 18 + Math.random() * 14 : 12 + Math.random() * 10;
+        const isoLp = isDistant ? 4200 + Math.random() * 900 : 6600 + Math.random() * 1400;
+        const distGain = isDistant ? 0.19 + Math.random() * 0.07 : 0.34 + Math.random() * 0.08;
+        const panSpan = isDistant ? 0.16 : 0.34;
+        const panS = Math.max(-0.88, Math.min(0.88, bearing - flyDir * panSpan * 0.5));
+        const panE = Math.max(-0.88, Math.min(0.88, bearing + flyDir * panSpan * 0.5));
+
+        if (callType === 'long') {
+          // Authentic 3-Phase Herring Gull Long Call ("Trumpeting"):
+          // Phase I low raspy SNILC drop -> Phase II rising -> Phase III bright arched open-beak series
+          let cursor = at;
+          this.queueActorMessage(cursor, {
+            type: 'birdCall',
+            dur: 0.42,
+            gamma: 6400 + Math.random() * 500,
+            asym: 1.24,
+            alpha: -0.15,
+            betaStart: -0.14,
+            betaPeak: -0.025,
+            betaEnd: -0.014,
+            peakRatio: 0.3,
+            eps: 0.018,
+            eta: 0.3,
+            gain: distGain * 0.85,
+            breathAmt: 0.14,
+            vtl: 0.215,
+            trachRefl: 0.66,
+            oecFreq: 2150,
+            oecQ: 2.3,
+            beakHp: 840,
+            isoLp,
+            vx: speed * 0.5,
+            y0: yDist,
+            z0: zAlt,
+            panStart: panS,
+            panEnd: panS + (panE - panS) * 0.2,
+          });
+          cursor += 0.48;
+
+          const arches = 3 + Math.floor(Math.random() * 3);
+          for (let a = 0; a < arches; a++) {
+            const uDur = 0.23 + Math.random() * 0.08;
+            const frac = (a + 1) / (arches + 1);
+            this.queueActorMessage(cursor, {
+              type: 'birdCall',
+              dur: uDur,
+              gamma: 8600 + Math.random() * 700 - a * 180,
+              asym: 1.18 + Math.random() * 0.12,
+              alpha: -0.15,
+              betaStart: -0.22,
+              betaPeak: -0.31,
+              betaEnd: -0.09,
+              peakRatio: 0.24,
+              eps: 0.016,
+              eta: 0.22,
+              gain: distGain * (1.05 - a * 0.08),
+              breathAmt: 0.16,
+              vtl: 0.222, // +10% tracheal elongation during head-toss display
+              trachRefl: 0.64,
+              oecFreq: 2650 + Math.random() * 350,
+              oecQ: 2.5,
+              beakHp: 1120, // Open-beak bright radiation
+              isoLp,
+              vx: speed * 0.65,
+              y0: yDist,
+              z0: zAlt,
+              panStart: panS + (panE - panS) * frac,
+              panEnd: panS + (panE - panS) * Math.min(1, frac + 0.18),
+            });
+            cursor += uDur + 0.11 + Math.random() * 0.05;
+          }
+          return cursor;
+        }
+
+        if (callType === 'kek') {
+          // Staccato vigilance kek burst illuminating open-open tracheal formants F1-F4
+          let cursor = at;
+          const units = 4 + Math.floor(Math.random() * 3);
+          for (let u = 0; u < units; u++) {
+            const uDur = 0.095 + Math.random() * 0.035;
+            this.queueActorMessage(cursor, {
+              type: 'birdCall',
+              dur: uDur,
+              gamma: 6000 + Math.random() * 650,
+              asym: 1.28,
+              alpha: -0.15,
+              betaStart: -0.085,
+              betaPeak: -0.032,
+              betaEnd: -0.015,
+              peakRatio: 0.2,
+              eps: 0.022,
+              eta: 0.34,
+              gain: distGain * (1.0 - u * 0.07),
+              breathAmt: 0.15,
+              vtl: 0.205,
+              trachRefl: 0.72,
+              oecFreq: 2450 + Math.random() * 300,
+              oecQ: 2.8,
+              beakHp: 960,
+              isoLp,
+              vx: speed * 0.85,
+              y0: yDist,
+              z0: zAlt,
+              panStart: panS,
+              panEnd: panE,
+            });
+            cursor += uDur + 0.085 + Math.random() * 0.035;
+          }
+          return cursor;
+        }
+
+        if (callType === 'mew') {
+          // Soft plaintive downward mew call near SNILC boundary
+          const dur = 0.68 + Math.random() * 0.28;
+          this.queueActorMessage(at, {
+            type: 'birdCall',
+            dur,
+            gamma: 6900 + Math.random() * 550,
+            asym: 1.21,
+            alpha: -0.15,
+            betaStart: -0.12,
+            betaPeak: -0.065,
+            betaEnd: -0.016,
+            peakRatio: 0.28,
+            eps: 0.012,
+            eta: 0.24,
+            gain: distGain * 0.9,
+            breathAmt: 0.12,
+            vtl: 0.212,
+            trachRefl: 0.68,
+            oecFreq: 2150,
+            oecQ: 2.4,
+            beakHp: 880,
+            isoLp,
+            vx: speed * 0.7,
+            y0: yDist,
+            z0: zAlt,
+            panStart: panS,
+            panEnd: panE,
+          });
+          return at + dur;
+        }
+
+        // Bright open-sky kyow / flying Doppler cry (Hopf regime -> plunging sweep)
+        let cursor = at;
+        const cries = variant === 'b' ? 3 : isDistant ? 1 : Math.random() < 0.45 ? 1 : 2;
+        for (let c = 0; c < cries; c++) {
+          const dur = (variant === 'b' ? 0.26 : 0.36) + Math.random() * 0.14;
+          this.queueActorMessage(cursor, {
+            type: 'birdCall',
+            dur,
+            gamma: (variant === 'b' ? 9300 : 8900) + Math.random() * 800 - c * 220,
+            asym: 1.2 + Math.random() * 0.14,
+            alpha: -0.15,
+            betaStart: -0.25,
+            betaPeak: -0.314,
+            betaEnd: -0.075,
+            peakRatio: 0.22,
+            eps: variant === 'b' ? 0.023 : 0.015,
+            eta: 0.26,
+            gain: distGain * (1.0 - c * 0.12),
+            breathAmt: 0.16,
+            vtl: 0.198,
+            trachRefl: 0.62,
+            oecFreq: 2700 + Math.random() * 420,
+            oecQ: 2.4,
+            beakHp: 1100,
+            isoLp,
+            vx: speed,
+            y0: yDist,
+            z0: zAlt,
+            panStart: panS,
+            panEnd: panE,
+          });
+          cursor += dur + (variant === 'b' ? 0.13 : 0.26) + Math.random() * 0.1;
+        }
+        return cursor;
+      };
+
+      // Dispatch lead gull call based on variant
+      let leadEnd = time + 0.5;
+      if (variant === 'b') {
+        const pick = Math.random() < 0.52 ? 'kyow' : 'kek';
+        leadEnd = scheduleMindlinGull(time, pick, false, panCenter);
+      } else if (variant === 'c') {
+        const pick = Math.random() < 0.55 ? 'kyow' : 'mew';
+        leadEnd = scheduleMindlinGull(time, pick, true, panCenter);
+      } else {
+        const r = Math.random();
+        const pick = r < 0.5 ? 'kyow' : r < 0.8 ? 'long' : 'mew';
+        leadEnd = scheduleMindlinGull(time, pick, false, panCenter);
+      }
+
+      // Weibull-Hawkes Call-and-Response Flocking: 1-2 distant conspecific gulls answer 0.55-2.1s later
+      const answerChance = isManualAudition ? 0.8 : variant === 'c' ? 0.45 : 0.68 + intensity * 0.2;
+      if (Math.random() < answerChance) {
+        const answers = variant === 'b' && Math.random() < 0.45 ? 2 : 1;
+        for (let a = 0; a < answers; a++) {
+          const answerAt = leadEnd + 0.45 + a * 0.7 + Math.random() * 1.15;
+          const oppositeBearing = Math.max(
+            -0.88,
+            Math.min(0.88, -panCenter * (0.55 + Math.random() * 0.45) + (Math.random() - 0.5) * 0.35),
+          );
+          const answerType = variant === 'b' ? 'kyow' : Math.random() < 0.65 ? 'kyow' : 'mew';
+          scheduleMindlinGull(answerAt, answerType, true, oppositeBearing);
+        }
+      }
+      return;
     }
-  }
 
-  /**
-   * Physically inspired Marine Foghorn synthesizer:
-   * Combines soft-clipped brass reed harmonics, pressurized compressed-air breath noise,
-   * cast-iron horn body formant resonance, double-cascaded 24dB/oct fog distance filtering,
-   * turbulent air flutter, and authentic diaphone valve-drop tail.
-   */
-  private spawnFoghornEvent(time: number, intensity: number, variant: LayerVariant): void {
-    if (!this.ctx || !this.foghornOutGain || !this.pinkBufferA || !this.brassCurve) return;
-    const ctx = this.ctx;
+    // Fallback formant/waveshaping gull path when AudioWorklet is unavailable (with full onended cleanup)
+    const pan = (Math.random() - 0.5) * (variant === 'c' ? 1.55 : 1.35);
+    const distanceAtten =
+      variant === 'c' ? 0.36 + Math.random() * 0.3 : 0.5 + Math.random() * 0.45;
+    const base = 960 + Math.random() * 240;
+    const dur = 0.44 + Math.random() * 0.2;
 
-    const dur = variant === 'b' ? 4.2 + Math.random() * 1.4 : 3.4 + Math.random() * 1.2;
-    const baseFreq =
-      variant === 'b'
-        ? 76 + Math.random() * 10 // Heavy North Atlantic deep twin-horn
-        : variant === 'c'
-          ? 110 + Math.random() * 12 // Distant offshore channel tyfon
-          : 94 + Math.random() * 12; // Classic lighthouse diaphone
+    const panner = ctx.createStereoPanner();
+    panner.pan.value = pan;
+    panner.connect(this.birdsOutGain);
 
-    // Shared brass reed bus -> warm tanh saturation -> horn formant -> 24dB/oct fog distance filter
-    const reedBus = ctx.createGain();
-    reedBus.gain.value = 0.72;
+    const osc = ctx.createOscillator();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(base * 0.84, time);
+    osc.frequency.exponentialRampToValueAtTime(base * 1.22, time + dur * 0.24);
+    osc.frequency.exponentialRampToValueAtTime(base * 0.66, time + dur);
 
     const shaper = ctx.createWaveShaper();
     shaper.curve = this.brassCurve;
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.value = 2350;
+    bp.Q.value = 2.4;
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, time);
+    g.gain.linearRampToValueAtTime(0.22 * distanceAtten, time + 0.05);
+    g.gain.exponentialRampToValueAtTime(0.0001, time + dur);
+
+    osc.connect(shaper);
+    shaper.connect(bp);
+    bp.connect(g);
+    g.connect(panner);
+    osc.onended = () => {
+      osc.disconnect();
+      shaper.disconnect();
+      bp.disconnect();
+      g.disconnect();
+      panner.disconnect();
+    };
+    osc.start(time);
+    osc.stop(time + dur + 0.04);
+  }
+
+  /**
+   * Unified Pneumatic Marine Foghorn Synthesizer (Type F2T Diaphone, COLREG Supertyfon, Steam Chime):
+   * - Pneumatic pressure envelope P(t) (55-85 ms attack w/ 4% overshoot, compressor drift, authentic release)
+   * - Type F2T two-tone stepped pitch + piston coast-down terminal grunt down to ~90 Hz
+   * - COLREG Vessel >=200 m dual-whistle offset >=12 Hz beating Supertyfon
+   * - 3-note Steam Chime chord with upward 1.5-2.5 semitone valve-opening pitch scoop + pink steam hiss
+   * - Hirschberg/Gilbert asymmetric nonlinear bore steepening (hornCurve)
+   * - 2nd-order Butterworth horn-flare cutoff HPF (fc ~ 0.75 * f_low) + 3 horn standing-mode formants
+   * - Attack/release 400-1800 Hz pneumatic valve-chuff bursts
+   * - ISO 9613-1 multi-km fog LPF + +3 dB sea-surface reinforcement (<250 Hz) + damped headland slap echoes
+   */
+  private spawnFoghornEvent(
+    time: number,
+    intensity: number,
+    variant: LayerVariant,
+    durOverride?: number,
+  ): void {
+    if (
+      !this.ctx ||
+      !this.foghornOutGain ||
+      !this.pinkBufferA ||
+      !this.brassCurve ||
+      !this.hornCurve
+    ) {
+      return;
+    }
+    const ctx = this.ctx;
+
+    const isSteamChime = variant === 'c' && Math.random() < 0.52;
+    const dur =
+      durOverride ??
+      (variant === 'b' ? 4.2 + Math.random() * 1.1 : variant === 'c' ? 3.2 + Math.random() * 0.8 : 2.8 + Math.random() * 0.7);
+
+    // Scene choreography: gently duck ambient wind (-2.6 dB) and defer close gulls during foghorn blasts
+    this.foghornActiveUntil = Math.max(this.foghornActiveUntil, time + dur + 1.3);
+
+    // Release time: 450-560 ms diaphone piston coast-down vs 105 ms Tyfon diaphragm shutoff vs 280 ms steam sag
+    const releaseDur = variant === 'a' ? 0.52 : variant === 'b' ? 0.13 : isSteamChime ? 0.28 : 0.42;
+    const attackDur = variant === 'b' ? 0.055 : variant === 'a' ? 0.075 : 0.11;
+
+    // Statutory & historical fundamental tuning
+    const fLow =
+      variant === 'b'
+        ? 98 + Math.random() * 18 // COLREG Vessel >=200 m Supertyfon (70-200 Hz)
+        : variant === 'c'
+          ? isSteamChime
+            ? 172 + Math.random() * 26 // 3-bell maritime steam chime root
+            : 122 + Math.random() * 16 // Distant 5 km offshore diaphone
+          : 118 + Math.random() * 14; // Type F2T sustained low tone (90-140 Hz)
+    const fHigh = variant === 'a' ? fLow * 1.72 : fLow; // Type F2T high step (~205-230 Hz)
+
+    // Pressure-driven oscillator sum -> Hirschberg/Gilbert bore steepening -> horn cutoff HPF -> 3 formants
+    const boreDrive = ctx.createGain();
+    boreDrive.gain.setValueAtTime(0.18, time);
+    boreDrive.gain.linearRampToValueAtTime(1.04, time + attackDur); // 4% valve overshoot
+    boreDrive.gain.linearRampToValueAtTime(0.96, time + attackDur + 0.12);
+    boreDrive.gain.setValueAtTime(0.94, time + dur);
+    boreDrive.gain.exponentialRampToValueAtTime(0.18, time + dur + releaseDur);
+
+    const shaper = ctx.createWaveShaper();
+    shaper.curve = this.hornCurve;
     shaper.oversample = '2x';
 
-    const hornBody = ctx.createBiquadFilter();
-    hornBody.type = 'peaking';
-    hornBody.frequency.value = baseFreq * 2.4;
-    hornBody.Q.value = 2.2;
-    hornBody.gain.value = 6.5;
+    // 2nd-order Butterworth exponential horn-flare cutoff HPF (f_c ~ 0.75 * f_low)
+    const hornCutoffHp = ctx.createBiquadFilter();
+    hornCutoffHp.type = 'highpass';
+    hornCutoffHp.frequency.value = Math.max(58, fLow * 0.75);
+    hornCutoffHp.Q.value = 0.707;
 
-    // Double-cascaded lowpass eliminates all synthetic digital buzz, leaving dark marine fog warmth
+    // 3 peaking horn standing-mode formants (1.8x, 3.1x, 4.9x fundamental)
+    const f1 = ctx.createBiquadFilter();
+    f1.type = 'peaking';
+    f1.frequency.value = fLow * 1.82;
+    f1.Q.value = 3.4;
+    f1.gain.value = 5.5;
+
+    const f2 = ctx.createBiquadFilter();
+    f2.type = 'peaking';
+    f2.frequency.value = fLow * 3.1;
+    f2.Q.value = 4.2;
+    f2.gain.value = 4.2;
+
+    const f3 = ctx.createBiquadFilter();
+    f3.type = 'peaking';
+    f3.frequency.value = Math.min(2800, fLow * 4.9);
+    f3.Q.value = 4.8;
+    f3.gain.value = isSteamChime ? 2.8 : 3.2;
+
+    // Over-water propagation: ISO 9613-1 multi-km fog LPF + +3 dB sea-surface reinforcement (<250 Hz)
+    const distKm = variant === 'c' ? (isSteamChime ? 2.4 : 4.8) : variant === 'b' ? 2.6 : 1.9;
+    const isoCut = Math.max(260, Math.min(920, 1080 * Math.exp(-distKm * 0.28) + intensity * 120));
+
     const fogLp1 = ctx.createBiquadFilter();
     fogLp1.type = 'lowpass';
-    fogLp1.frequency.value = variant === 'c' ? 290 : variant === 'b' ? 350 : 410 + intensity * 65;
-    fogLp1.Q.value = 0.7;
+    fogLp1.frequency.value = isoCut;
+    fogLp1.Q.value = 0.65;
 
     const fogLp2 = ctx.createBiquadFilter();
     fogLp2.type = 'lowpass';
-    fogLp2.frequency.value = variant === 'c' ? 360 : 480 + intensity * 80;
-    fogLp2.Q.value = 0.6;
+    fogLp2.frequency.value = isoCut * 1.28;
+    fogLp2.Q.value = 0.55;
 
-    // Turbulent compressed-air amplitude flutter (~6Hz subtle reed breath)
-    const flutterLfo = ctx.createOscillator();
-    const flutterDepth = ctx.createGain();
-    flutterLfo.frequency.value = 5.4 + Math.random() * 2.2;
-    flutterDepth.gain.value = 0.045;
+    const seaBoost = ctx.createBiquadFilter();
+    seaBoost.type = 'lowshelf';
+    seaBoost.frequency.value = 250;
+    seaBoost.gain.value = 3.0; // ISO 9613-2 coherent reflection over sea surface below 250 Hz
+
+    // Pneumatic envelope + subtle 1.6 Hz compressor drift
+    const driftLfo = ctx.createOscillator();
+    driftLfo.type = 'sine';
+    driftLfo.frequency.value = 1.4 + Math.random() * 1.1;
+    const driftDepth = ctx.createGain();
+    driftDepth.gain.value = 0.016;
 
     const envGain = ctx.createGain();
-    const peak = (variant === 'c' ? 0.24 : 0.34) + intensity * 0.12;
+    const peak = (variant === 'c' ? 0.25 : 0.34) + intensity * 0.11;
     envGain.gain.setValueAtTime(0.0001, time);
-    envGain.gain.linearRampToValueAtTime(peak, time + 0.34);
-    envGain.gain.setValueAtTime(peak * 0.94, time + dur * 0.8);
-    envGain.gain.exponentialRampToValueAtTime(0.0001, time + dur + 0.55);
+    envGain.gain.linearRampToValueAtTime(peak * 1.04, time + attackDur);
+    envGain.gain.linearRampToValueAtTime(peak * 0.96, time + attackDur + 0.14);
+    envGain.gain.setValueAtTime(peak * 0.94, time + dur);
+    envGain.gain.exponentialRampToValueAtTime(0.0001, time + dur + releaseDur);
 
-    flutterLfo.connect(flutterDepth);
-    flutterDepth.connect(envGain.gain);
+    driftLfo.connect(driftDepth);
+    driftDepth.connect(envGain.gain);
 
+    const hornPanVal = -0.45 + Math.random() * 0.9;
     const panner = ctx.createStereoPanner();
-    panner.pan.value = -0.35 + Math.random() * 0.7;
+    panner.pan.value = hornPanVal;
 
-    reedBus.connect(shaper);
-    shaper.connect(hornBody);
-    hornBody.connect(fogLp1);
+    // 1-2 damped coastal headland slap echoes (1.1-2.4 s delay, -16 to -21 dB)
+    const slapDelay = ctx.createDelay(3.0);
+    const slapTime = 1.15 + Math.random() * 1.15;
+    slapDelay.delayTime.value = slapTime;
+    const slapLp = ctx.createBiquadFilter();
+    slapLp.type = 'lowpass';
+    slapLp.frequency.value = 340;
+    const slapGain = ctx.createGain();
+    slapGain.gain.value = 0.14; // ~ -17 dB
+    const slapPan = ctx.createStereoPanner();
+    slapPan.pan.value = -hornPanVal * 0.7;
+
+    boreDrive.connect(shaper);
+    shaper.connect(hornCutoffHp);
+    hornCutoffHp.connect(f1);
+    f1.connect(f2);
+    f2.connect(f3);
+    f3.connect(fogLp1);
     fogLp1.connect(fogLp2);
-    fogLp2.connect(envGain);
+    fogLp2.connect(seaBoost);
+    seaBoost.connect(envGain);
     envGain.connect(panner);
     panner.connect(this.foghornOutGain);
 
-    // Helper to build one realistic horn tone (fundamental + 2nd + 3rd warm reed harmonics)
-    const addHornVoice = (freq: number, voiceGain: number, hasDiaphoneGrunt: boolean) => {
-      const harmonicRatios = [1.0, 2.0, 3.0, 4.0];
-      const harmonicAmps = [1.0, 0.58, 0.34, 0.15];
-      for (let h = 0; h < harmonicRatios.length; h++) {
+    envGain.connect(slapDelay);
+    slapDelay.connect(slapLp);
+    slapLp.connect(slapGain);
+    slapGain.connect(slapPan);
+    slapPan.connect(this.foghornOutGain);
+
+    const totalStop = time + dur + releaseDur + 0.08;
+    const cleanupAt = totalStop + slapTime + 0.15;
+
+    // Helper to spawn one band-limited dual-wave pneumatic horn voice (sawtooth + slotted pulse)
+    const addPneumaticVoice = (
+      startHz: number,
+      sustainHz: number,
+      endGruntHz: number,
+      stepMidTime: number | null,
+      voiceGain: number,
+      scoopUp: boolean,
+    ) => {
+      const types: OscillatorType[] = ['sawtooth', 'square'];
+      const weights = [0.68, 0.32];
+      for (let i = 0; i < types.length; i++) {
         const osc = ctx.createOscillator();
-        const hg = ctx.createGain();
-        osc.type = 'sine';
-        const f = freq * harmonicRatios[h] * (1 + (Math.random() - 0.5) * 0.003);
+        osc.type = types[i];
+        const og = ctx.createGain();
+        og.gain.value = voiceGain * weights[i];
 
-        // Air-pressure build glide at onset
-        osc.frequency.setValueAtTime(f * 0.965, time);
-        osc.frequency.exponentialRampToValueAtTime(f, time + 0.28);
-
-        if (hasDiaphoneGrunt) {
-          // Authentic two-tone diaphone piston cutoff drop
-          osc.frequency.setValueAtTime(f, time + dur * 0.76);
-          osc.frequency.exponentialRampToValueAtTime(f * 0.785, time + dur * 0.96);
+        if (scoopUp) {
+          // Steam whistle upward 2-semitone pressure scoop on valve opening + closure sag
+          osc.frequency.setValueAtTime(startHz * 0.885, time);
+          osc.frequency.exponentialRampToValueAtTime(sustainHz, time + 0.24);
         } else {
-          osc.frequency.setValueAtTime(f, time + dur * 0.82);
-          osc.frequency.exponentialRampToValueAtTime(f * 0.97, time + dur + 0.35);
+          osc.frequency.setValueAtTime(startHz * 0.97, time);
+          osc.frequency.exponentialRampToValueAtTime(startHz, time + attackDur);
         }
 
-        hg.gain.value = harmonicAmps[h] * voiceGain;
-        osc.connect(hg);
-        hg.connect(reedBus);
+        if (stepMidTime !== null && dur > 1.3) {
+          // Type F2T cammed two-tone step from high pitch to sustained low pitch over 125 ms
+          osc.frequency.setValueAtTime(startHz, time + stepMidTime);
+          osc.frequency.exponentialRampToValueAtTime(sustainHz, time + stepMidTime + 0.125);
+        }
+
+        // Valve closure pitch behavior: Type F/F2T terminal grunt vs subtle sag
+        osc.frequency.setValueAtTime(sustainHz, time + dur);
+        osc.frequency.exponentialRampToValueAtTime(Math.max(55, endGruntHz), time + dur + releaseDur);
+
+        osc.connect(og);
+        og.connect(boreDrive);
+        osc.onended = () => {
+          osc.disconnect();
+          og.disconnect();
+        };
         osc.start(time);
-        osc.stop(time + dur + 0.65);
+        osc.stop(totalStop);
       }
     };
 
-    if (variant === 'b') {
-      // Twin-Horn Lighthouse: classic deep beating fog chord (root + rich maritime fifth / minor detune)
-      addHornVoice(baseFreq, 0.45, false);
-      addHornVoice(baseFreq * 1.495, 0.32, false);
-    } else if (variant === 'c') {
-      // Distant single-tone offshore tyfon
-      addHornVoice(baseFreq, 0.52, false);
+    if (variant === 'a') {
+      // Lighthouse Type F2T Two-Tone Diaphone: high ~215 Hz -> mid-blast step to ~125 Hz -> ~88 Hz grunt
+      const stepOffset = dur * 0.44;
+      addPneumaticVoice(fHigh, fLow, 88 + Math.random() * 6, stepOffset, 0.52, false);
+    } else if (variant === 'b') {
+      // COLREG Vessel >=200 m Supertyfon: dual-whistle offset >= 12 Hz statutory beating
+      const beatOffsetHz = 12 + Math.random() * 5;
+      addPneumaticVoice(fLow, fLow, fLow * 0.96, null, 0.36, false);
+      addPneumaticVoice(fLow + beatOffsetHz, fLow + beatOffsetHz, (fLow + beatOffsetHz) * 0.96, null, 0.32, false);
+    } else if (isSteamChime) {
+      // Classic 3-Bell Maritime Steam Chime (root + minor third/fourth + fifth, upward pressure scoop)
+      addPneumaticVoice(fLow, fLow, fLow * 0.91, null, 0.3, true);
+      addPneumaticVoice(fLow * 1.25, fLow * 1.25, fLow * 1.14, null, 0.24, true);
+      addPneumaticVoice(fLow * 1.5, fLow * 1.5, fLow * 1.36, null, 0.2, true);
     } else {
-      // Variant A: Classic lighthouse Diaphone with authentic downward grunt tail
-      addHornVoice(baseFreq, 0.55, true);
+      // Distant 5 km offshore Type F diaphone with terminal piston grunt
+      addPneumaticVoice(fLow * 1.38, fLow * 1.38, 86, null, 0.48, false);
     }
 
-    // Compressed-air breath noise rushing through the horn throat
-    const airSrc = ctx.createBufferSource();
-    airSrc.buffer = this.pinkBufferA;
-    const airBp = ctx.createBiquadFilter();
-    airBp.type = 'bandpass';
-    airBp.frequency.value = baseFreq * 3.1;
-    airBp.Q.value = 1.6;
-    const airGain = ctx.createGain();
-    airGain.gain.setValueAtTime(0.0001, time);
-    airGain.gain.linearRampToValueAtTime(0.18, time + 0.25);
-    airGain.gain.setValueAtTime(0.14, time + dur * 0.8);
-    airGain.gain.exponentialRampToValueAtTime(0.0001, time + dur + 0.3);
-    airSrc.connect(airBp);
-    airBp.connect(airGain);
-    airGain.connect(fogLp1);
-    airSrc.start(time, Math.random() * 6, dur + 0.45);
+    // Pneumatic valve-chuff bursts (400-1,800 Hz) on attack & release + steam hiss for chime
+    const spawnChuff = (onset: number, chuffDur: number, chuffGain: number, centerHz: number) => {
+      const cSrc = ctx.createBufferSource();
+      cSrc.buffer = this.pinkBufferA!;
+      const cBp = ctx.createBiquadFilter();
+      cBp.type = 'bandpass';
+      cBp.frequency.value = centerHz;
+      cBp.Q.value = 1.4;
+      const cG = ctx.createGain();
+      cG.gain.setValueAtTime(0.0001, onset);
+      cG.gain.linearRampToValueAtTime(chuffGain, onset + 0.018);
+      cG.gain.exponentialRampToValueAtTime(0.0001, onset + chuffDur);
+      cSrc.connect(cBp);
+      cBp.connect(cG);
+      cG.connect(fogLp1);
+      cSrc.onended = () => {
+        cSrc.disconnect();
+        cBp.disconnect();
+        cG.disconnect();
+      };
+      cSrc.start(onset, Math.random() * 6, chuffDur + 0.04);
+    };
 
-    flutterLfo.start(time);
-    flutterLfo.stop(time + dur + 0.65);
+    spawnChuff(time, 0.14, isSteamChime ? 0.24 : 0.16, isSteamChime ? 1450 : 950);
+    spawnChuff(time + dur, 0.16, 0.12, 780);
+    if (isSteamChime) {
+      // Continuous broadband steam hiss throughout whistle sustain
+      spawnChuff(time + 0.04, dur + releaseDur * 0.6, 0.19, 1750);
+    }
+
+    driftLfo.start(time);
+    driftLfo.stop(cleanupAt);
+    driftLfo.onended = () => {
+      driftLfo.disconnect();
+      driftDepth.disconnect();
+      boreDrive.disconnect();
+      shaper.disconnect();
+      hornCutoffHp.disconnect();
+      f1.disconnect();
+      f2.disconnect();
+      f3.disconnect();
+      fogLp1.disconnect();
+      fogLp2.disconnect();
+      seaBoost.disconnect();
+      envGain.disconnect();
+      panner.disconnect();
+      slapDelay.disconnect();
+      slapLp.disconnect();
+      slapGain.disconnect();
+      slapPan.disconnect();
+    };
   }
 
   /**

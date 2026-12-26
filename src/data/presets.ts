@@ -84,71 +84,116 @@ export const LAYER_DESCRIPTORS: Record<SoundLayerId, LayerDescriptor> = {
   wind: {
     id: 'wind',
     name: 'Shoreline Wind',
-    subtitle: 'Resonant dune breeze and cliffside gust surges',
+    subtitle: 'OU gust advection, Selfridge Aeolian rigging wires, cavity howl, and coastal brush',
     calmLabel: 'Light Breeze',
     moderateLabel: 'Brisk Gusts',
     stormyLabel: 'Headland Gale',
     stormWeight: 0.95,
     variants: {
-      a: {label: 'Open Breeze', character: 'Wide oceanic air flow and natural gust surges'},
-      b: {label: 'Dune Reeds', character: 'Airy textured rustle over coastal grass and sand'},
-      c: {label: 'Deep Draft', character: 'Low barometric cliffside air with minimal whistle'},
+      a: {
+        label: 'Open Breeze',
+        character: 'Advected OU gusts, Aeolian rigging whistles, and soft ambient rush',
+      },
+      b: {
+        label: 'Dune Foliage',
+        character: 'Marram grass Strouhal bands and 4 kHz coastal brush rustle',
+      },
+      c: {
+        label: 'Headland Draft',
+        character: 'Low cliffside draft, speed-gated cavity howl, and subtle TBL buffeting',
+      },
     },
   },
   thunder: {
     id: 'thunder',
     name: 'Distant Thunder',
-    subtitle: 'Non-repeating barometric rumbles and horizon rolls',
+    subtitle: '3D tortuous lightning channels, Fineberg 4-stage rolls, and 30 Hz Deepener',
     calmLabel: 'Far Rumble',
     moderateLabel: 'Rolling Cell',
     stormyLabel: 'Close Storm',
     stormWeight: 1.1,
     variants: {
-      a: {label: 'Barometric Roll', character: 'Deep rolling low-pressure booms across water'},
-      b: {label: 'Cloud Crack', character: 'Crisper upper-cloud snap with echoing canyon tail'},
-      c: {label: 'Sub-Horizon', character: 'Ultra-deep, soft distant storm tremors'},
+      a: {
+        label: 'Storm Cell',
+        character: '4-stage 3D tortuous channel, undulating tail, and 30 Hz Deepener',
+      },
+      b: {
+        label: 'Close Crack',
+        character: 'Pre-clap electrical leader crackle, crisp multi-stroke snap, and sky tear',
+      },
+      c: {
+        label: 'Inversion Roll',
+        character: 'Distant marine temperature-inversion ducted horizon rumbles',
+      },
     },
   },
   birds: {
     id: 'birds',
     name: 'Seagulls & Birds',
-    subtitle: 'Sparse spatialized coastal gull cries and bright shorebird calls',
+    subtitle: 'Mindlin RK4 syrinx gulls, open-open tracheal formants, Doppler flybys, and flocking',
     calmLabel: 'Quiet Calls',
     moderateLabel: 'Open Flock',
     stormyLabel: 'Wind-Swept',
     stormWeight: -0.25,
     variants: {
-      a: {label: 'Herring Gulls', character: 'Brighter, airy coastal gull cries drifting across the bay'},
-      b: {label: 'Laughing Gulls', character: 'Crisp descending coastal gull phrases heard offshore'},
-      c: {label: 'Shore Pipers', character: 'Bright open-sky gull calls paired with clear shoreline peeps'},
+      a: {
+        label: 'Herring Gulls',
+        character: 'Bright Mindlin syrinx kyow cries, Long Calls, Doppler flybys, and flock replies',
+      },
+      b: {
+        label: 'Flock & Alarm',
+        character: 'Bright staccato kek vigilance bursts and energetic multi-gull responses',
+      },
+      c: {
+        label: 'Distant Shore',
+        character: 'Open-sky offshore gull calls paired with clear shoreline sandpiper peeps',
+      },
     },
   },
   gravel: {
     id: 'gravel',
     name: 'Shoreline Gravel',
-    subtitle: 'Wave-coupled rolling shingle, smooth pebbles, and tumbling cove cobbles',
+    subtitle: 'Swash-locked Conan ARMA rolling shingle, PhISM saltation, and Thorne modal cobbles',
     calmLabel: 'Fine Shingle',
     moderateLabel: 'Rolling Pebbles',
     stormyLabel: 'Heavy Cobbles',
     stormWeight: 0.5,
     variants: {
-      a: {label: 'Shingle Wash', character: 'Fine beach shingle shifting and dragging in the receding tide'},
-      b: {label: 'Pebble Beach', character: 'Smooth rounded coastal pebbles clicking and rolling on shore'},
-      c: {label: 'Cove Cobbles', character: 'Heavier rounded stones tumbling and knocking in deep undertow'},
+      a: {
+        label: 'Shingle Wash',
+        character: 'Swash-locked Conan ARMA shingle and PhISM saltation in exposed backwash',
+      },
+      b: {
+        label: 'Pebble Beach',
+        character: 'Rounded coastal pebbles clicking and tumbling through hydraulic backwash',
+      },
+      c: {
+        label: 'Cove Cobbles',
+        character: 'Heavier Thorne-scaled stones rolling and knocking in receding undertow',
+      },
     },
   },
   foghorn: {
     id: 'foghorn',
     name: 'Foghorn & Harbor Bells',
-    subtitle: 'Compressed-air marine foghorns and cast-bronze buoy bells',
+    subtitle: 'Pneumatic diaphones, COLREG ship horns, and 24-mode wave-rocked bronze bell buoys',
     calmLabel: 'Sparse Buoy',
     moderateLabel: 'Harbor Mist',
     stormyLabel: 'Storm Warning',
     stormWeight: 0.35,
     variants: {
-      a: {label: 'Diaphone & Buoy', character: 'Air-driven two-tone diaphone and bronze buoy bell'},
-      b: {label: 'Twin-Horn & Gong', character: 'Deep beating lighthouse twin-horn and heavy iron gong'},
-      c: {label: 'Far Channel', character: 'Heavily fog-muffled offshore horn and soft brass bell'},
+      a: {
+        label: 'Type F2T & Buoy',
+        character: 'USCG Group-2 two-tone diaphone grunt and 24-mode cast-bronze bell buoy',
+      },
+      b: {
+        label: 'Supertyfon & Gong',
+        character: 'COLREG dual-whistle beating ship horn and deep wave-rocked gong buoy',
+      },
+      c: {
+        label: 'Steam & Far Horn',
+        character: '3-bell maritime steam chime and 5 km fog-muffled channel horn with far bell',
+      },
     },
   },
 };
