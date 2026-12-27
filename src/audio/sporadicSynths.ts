@@ -58,15 +58,19 @@ export function spawnPlungingWaveCrash(
   tracker?: SporadicTracker,
 ): void {
   const isSpilling = variant === 'b';
+  const isRocky = variant === 'd';
   const powerVar = 0.52 + Math.random() * 0.85; // Natural +/-8 dB crash-to-crash variation
   const strength = Math.min(1.25, wave.amplitude * (0.35 + intensity * 0.75) * powerVar);
 
   const panner = ctx.createStereoPanner();
   panner.pan.setValueAtTime(wave.panStart, time);
-  panner.pan.linearRampToValueAtTime(wave.panEnd, time + 1.5 + Math.random() * 1.1);
+  panner.pan.linearRampToValueAtTime(
+    isRocky ? wave.panStart * 0.7 + wave.panEnd * 0.3 : wave.panEnd,
+    time + (isRocky ? 1.1 : 1.5) + Math.random() * 1.0,
+  );
   panner.connect(destination);
 
-  let pending = 2;
+  let pending = isRocky ? 4 : 2;
   const releasePanner = () => {
     pending--;
     if (pending <= 0) {
@@ -74,31 +78,32 @@ export function spawnPlungingWaveCrash(
     }
   };
 
-  // 1. Sub-bass Air-Tube Organ-Pipe Burst (48-78Hz resonance + <260Hz water mass thump)
+  // 1. Sub-bass Air-Tube Organ-Pipe Burst (or steep hydraulic cliff slam for Rocky Surge 'd')
   const subSrc = ctx.createBufferSource();
   subSrc.buffer = buffers.brownA;
   const subLp = ctx.createBiquadFilter();
   subLp.type = 'lowpass';
-  subLp.frequency.value = 220 + intensity * 90;
+  subLp.frequency.value = (isRocky ? 260 : 220) + intensity * 95;
   subLp.Q.value = 0.6;
 
   const tubePeak = ctx.createBiquadFilter();
   tubePeak.type = 'peaking';
-  tubePeak.frequency.value = 50 + Math.random() * 28; // Closed-end air-tube organ pipe (50-78 Hz)
-  tubePeak.Q.value = 1.8;
-  tubePeak.gain.value = isSpilling ? 3.0 : 5.5;
+  tubePeak.frequency.value = isRocky ? 44 + Math.random() * 24 : 50 + Math.random() * 28;
+  tubePeak.Q.value = isRocky ? 2.1 : 1.8;
+  tubePeak.gain.value = isSpilling ? 3.0 : isRocky ? 6.5 : 5.5;
 
   const lipPeak = ctx.createBiquadFilter();
   lipPeak.type = 'peaking';
-  lipPeak.frequency.value = 96 + Math.random() * 20; // Falling-lip sea-surface impact (~100 Hz)
-  lipPeak.Q.value = 1.4;
-  lipPeak.gain.value = isSpilling ? 1.8 : 3.5;
+  lipPeak.frequency.value = isRocky ? 125 + Math.random() * 48 : 96 + Math.random() * 20;
+  lipPeak.Q.value = isRocky ? 1.7 : 1.4;
+  lipPeak.gain.value = isSpilling ? 1.8 : isRocky ? 4.6 : 3.5;
 
   const subGain = ctx.createGain();
-  const subDur = (isSpilling ? 1.1 : 0.75) + Math.random() * 0.55;
-  const subPeakAmp = strength * (isSpilling ? 0.2 : 0.34);
+  const subDur = (isSpilling ? 1.1 : isRocky ? 0.85 : 0.75) + Math.random() * 0.55;
+  const subPeakAmp = strength * (isSpilling ? 0.2 : isRocky ? 0.42 : 0.34);
+  const subAttack = isSpilling ? 0.22 : isRocky ? 0.058 : 0.11;
   subGain.gain.setValueAtTime(0.0001, time);
-  subGain.gain.linearRampToValueAtTime(subPeakAmp, time + (isSpilling ? 0.22 : 0.11));
+  subGain.gain.linearRampToValueAtTime(subPeakAmp, time + subAttack);
   subGain.gain.exponentialRampToValueAtTime(0.0001, time + subDur);
 
   subSrc.connect(subLp);
@@ -121,18 +126,18 @@ export function spawnPlungingWaveCrash(
   subSrc.start(time, randomBufferOffset(buffers.brownA, subDur + 0.15), subDur + 0.08);
 
   // 2. Deane-Stokes ~300 Hz Cavity-Collapse Bubble Plume Burst (appears right after impact)
-  const cavOnset = time + 0.08;
+  const cavOnset = time + (isRocky ? 0.055 : 0.08);
   const cavSrc = ctx.createBufferSource();
   cavSrc.buffer = buffers.pinkA;
   const cavBp = ctx.createBiquadFilter();
   cavBp.type = 'bandpass';
-  cavBp.frequency.value = 265 + Math.random() * 85;
+  cavBp.frequency.value = (isRocky ? 235 : 265) + Math.random() * 85;
   cavBp.Q.value = 0.88; // Low-Q broad bubble cloud roar, never whistly
   const cavGain = ctx.createGain();
-  const cavDur = 0.95 + Math.random() * 0.85;
-  const cavPeakAmp = strength * (isSpilling ? 0.19 : 0.25);
+  const cavDur = (isRocky ? 0.8 : 0.95) + Math.random() * 0.75;
+  const cavPeakAmp = strength * (isSpilling ? 0.19 : isRocky ? 0.28 : 0.25);
   cavGain.gain.setValueAtTime(0.0001, cavOnset);
-  cavGain.gain.linearRampToValueAtTime(cavPeakAmp, cavOnset + 0.16);
+  cavGain.gain.linearRampToValueAtTime(cavPeakAmp, cavOnset + (isRocky ? 0.1 : 0.16));
   cavGain.gain.exponentialRampToValueAtTime(0.0001, cavOnset + cavDur);
 
   cavSrc.connect(cavBp);
@@ -149,6 +154,273 @@ export function spawnPlungingWaveCrash(
     tracker,
   );
   cavSrc.start(cavOnset, randomBufferOffset(buffers.pinkA, cavDur + 0.15), cavDur + 0.08);
+
+  if (isRocky) {
+    // 3. Rocky Surge Upward Spray Plume (shoots up cliff face and rains back down)
+    const plumeOnset = time + 0.09;
+    const plumeDur = 1.15 + Math.random() * 0.7;
+    const plumeSrc = ctx.createBufferSource();
+    plumeSrc.buffer = buffers.pinkB;
+    const plumeBp = ctx.createBiquadFilter();
+    plumeBp.type = 'bandpass';
+    plumeBp.frequency.setValueAtTime(1450 + Math.random() * 450, plumeOnset);
+    plumeBp.frequency.exponentialRampToValueAtTime(3600 + intensity * 1200, plumeOnset + 0.28);
+    plumeBp.frequency.exponentialRampToValueAtTime(1150, plumeOnset + plumeDur);
+    plumeBp.Q.value = 0.75;
+    const plumeGain = ctx.createGain();
+    plumeGain.gain.setValueAtTime(0.0001, plumeOnset);
+    plumeGain.gain.linearRampToValueAtTime(strength * (0.14 + intensity * 0.1), plumeOnset + 0.14);
+    plumeGain.gain.exponentialRampToValueAtTime(0.0001, plumeOnset + plumeDur);
+
+    plumeSrc.connect(plumeBp);
+    plumeBp.connect(plumeGain);
+    plumeGain.connect(panner);
+    bindScheduledCleanup(
+      plumeSrc,
+      () => {
+        plumeSrc.disconnect();
+        plumeBp.disconnect();
+        plumeGain.disconnect();
+        releasePanner();
+      },
+      tracker,
+    );
+    plumeSrc.start(plumeOnset, randomBufferOffset(buffers.pinkB, plumeDur + 0.15), plumeDur + 0.08);
+
+    // 4. Hollow Stone-Wall Rebound Slap (delayed reflection off cliff/breakwater face)
+    const rebOnset = time + 0.28 + Math.random() * 0.18;
+    const rebDur = 0.65 + Math.random() * 0.4;
+    const rebSrc = ctx.createBufferSource();
+    rebSrc.buffer = buffers.brownB;
+    const rebBp = ctx.createBiquadFilter();
+    rebBp.type = 'bandpass';
+    rebBp.frequency.value = 145 + Math.random() * 75;
+    rebBp.Q.value = 1.3;
+    const rebGain = ctx.createGain();
+    rebGain.gain.setValueAtTime(0.0001, rebOnset);
+    rebGain.gain.linearRampToValueAtTime(strength * 0.22, rebOnset + 0.09);
+    rebGain.gain.exponentialRampToValueAtTime(0.0001, rebOnset + rebDur);
+
+    rebSrc.connect(rebBp);
+    rebBp.connect(rebGain);
+    rebGain.connect(panner);
+    bindScheduledCleanup(
+      rebSrc,
+      () => {
+        rebSrc.disconnect();
+        rebBp.disconnect();
+        rebGain.disconnect();
+        releasePanner();
+      },
+      tracker,
+    );
+    rebSrc.start(rebOnset, randomBufferOffset(buffers.brownB, rebDur + 0.15), rebDur + 0.08);
+  }
+}
+
+/**
+ * Harbor Lapping (Variant C): intimate, non-breaking water slosh & hollow piling slap
+ * with subtle rising-pitch Minnaert water glug in a sheltered harbor or cove.
+ */
+export function spawnHarborLapSlap(
+  ctx: AudioContext,
+  buffers: AudioBufferBank,
+  destination: AudioNode,
+  time: number,
+  wave: WaveEventState,
+  intensity: number,
+  tracker?: SporadicTracker,
+): void {
+  const strength = Math.min(1.15, wave.amplitude * (0.48 + intensity * 0.55) * (0.65 + Math.random() * 0.7));
+  const panner = ctx.createStereoPanner();
+  panner.pan.setValueAtTime(wave.panStart, time);
+  panner.pan.linearRampToValueAtTime(wave.panEnd, time + 0.55);
+  panner.connect(destination);
+
+  const hasGlug = Math.random() < 0.65;
+  let pending = hasGlug ? 3 : 2;
+  const releasePanner = () => {
+    pending--;
+    if (pending <= 0) panner.disconnect();
+  };
+
+  // 1. Hollow piling / rock waterline slap (160-340 Hz body)
+  const bodyDur = 0.34 + Math.random() * 0.32;
+  const bodySrc = ctx.createBufferSource();
+  bodySrc.buffer = buffers.brownA;
+  const bodyBp = ctx.createBiquadFilter();
+  bodyBp.type = 'bandpass';
+  bodyBp.frequency.value = 165 + Math.random() * 175;
+  bodyBp.Q.value = 1.65;
+  const bodyGain = ctx.createGain();
+  bodyGain.gain.setValueAtTime(0.0001, time);
+  bodyGain.gain.linearRampToValueAtTime(strength * 0.28, time + 0.045);
+  bodyGain.gain.exponentialRampToValueAtTime(0.0001, time + bodyDur);
+
+  bodySrc.connect(bodyBp);
+  bodyBp.connect(bodyGain);
+  bodyGain.connect(panner);
+  bindScheduledCleanup(
+    bodySrc,
+    () => {
+      bodySrc.disconnect();
+      bodyBp.disconnect();
+      bodyGain.disconnect();
+      releasePanner();
+    },
+    tracker,
+  );
+  bodySrc.start(time, randomBufferOffset(buffers.brownA, bodyDur + 0.1), bodyDur + 0.05);
+
+  // 2. Soft liquid slosh wash (680-1600 Hz, gentle and non-hissy)
+  const sloshOnset = time + 0.02;
+  const sloshDur = 0.24 + Math.random() * 0.26;
+  const sloshSrc = ctx.createBufferSource();
+  sloshSrc.buffer = buffers.pinkA;
+  const sloshBp = ctx.createBiquadFilter();
+  sloshBp.type = 'bandpass';
+  sloshBp.frequency.setValueAtTime(1150 + Math.random() * 550, sloshOnset);
+  sloshBp.frequency.exponentialRampToValueAtTime(620 + Math.random() * 260, sloshOnset + sloshDur);
+  sloshBp.Q.value = 1.15;
+  const sloshGain = ctx.createGain();
+  sloshGain.gain.setValueAtTime(0.0001, sloshOnset);
+  sloshGain.gain.linearRampToValueAtTime(strength * 0.11, sloshOnset + 0.032);
+  sloshGain.gain.exponentialRampToValueAtTime(0.0001, sloshOnset + sloshDur);
+
+  sloshSrc.connect(sloshBp);
+  sloshBp.connect(sloshGain);
+  sloshGain.connect(panner);
+  bindScheduledCleanup(
+    sloshSrc,
+    () => {
+      sloshSrc.disconnect();
+      sloshBp.disconnect();
+      sloshGain.disconnect();
+      releasePanner();
+    },
+    tracker,
+  );
+  sloshSrc.start(sloshOnset, randomBufferOffset(buffers.pinkA, sloshDur + 0.1), sloshDur + 0.05);
+
+  // 3. Subtle rising-pitch Minnaert water-glug resonant bubble chirp
+  if (hasGlug) {
+    const glugOnset = time + 0.03 + Math.random() * 0.06;
+    const glugDur = 0.065 + Math.random() * 0.055;
+    const osc = ctx.createOscillator();
+    osc.type = 'sine';
+    const f0 = 250 + Math.random() * 210;
+    osc.frequency.setValueAtTime(f0, glugOnset);
+    osc.frequency.exponentialRampToValueAtTime(f0 * (1.42 + Math.random() * 0.32), glugOnset + glugDur);
+    const glugGain = ctx.createGain();
+    glugGain.gain.setValueAtTime(0.0001, glugOnset);
+    glugGain.gain.linearRampToValueAtTime(strength * 0.045, glugOnset + 0.012);
+    glugGain.gain.exponentialRampToValueAtTime(0.0001, glugOnset + glugDur);
+
+    osc.connect(glugGain);
+    glugGain.connect(panner);
+    bindScheduledCleanup(
+      osc,
+      () => {
+        osc.disconnect();
+        glugGain.disconnect();
+        releasePanner();
+      },
+      tracker,
+    );
+    osc.start(glugOnset);
+    osc.stop(glugOnset + glugDur + 0.02);
+  }
+}
+
+/**
+ * Open Sea / Hull Wash (Variant F): offshore waterline slap against a vessel hull
+ * paired with a silky bow-wake hiss sliding aft across the stereo field.
+ */
+export function spawnHullChopSlap(
+  ctx: AudioContext,
+  buffers: AudioBufferBank,
+  destination: AudioNode,
+  time: number,
+  wave: WaveEventState,
+  intensity: number,
+  tracker?: SporadicTracker,
+): void {
+  const strength = Math.min(1.15, wave.amplitude * (0.45 + intensity * 0.58) * (0.65 + Math.random() * 0.65));
+  const panner = ctx.createStereoPanner();
+  panner.pan.setValueAtTime(wave.panStart, time);
+  panner.pan.linearRampToValueAtTime(wave.panEnd, time + 0.85);
+  panner.connect(destination);
+
+  let pending = 2;
+  const releasePanner = () => {
+    pending--;
+    if (pending <= 0) panner.disconnect();
+  };
+
+  // 1. Warm hull-damped waterline thump (wood/fiberglass resonance 125-210 Hz)
+  const hullDur = 0.32 + Math.random() * 0.28;
+  const hullSrc = ctx.createBufferSource();
+  hullSrc.buffer = buffers.brownB;
+  const hullLp = ctx.createBiquadFilter();
+  hullLp.type = 'lowpass';
+  hullLp.frequency.value = 260 + intensity * 90;
+  hullLp.Q.value = 0.7;
+  const hullRes = ctx.createBiquadFilter();
+  hullRes.type = 'peaking';
+  hullRes.frequency.value = 135 + Math.random() * 75;
+  hullRes.Q.value = 2.1;
+  hullRes.gain.value = 4.2;
+  const hullGain = ctx.createGain();
+  hullGain.gain.setValueAtTime(0.0001, time);
+  hullGain.gain.linearRampToValueAtTime(strength * 0.26, time + 0.038);
+  hullGain.gain.exponentialRampToValueAtTime(0.0001, time + hullDur);
+
+  hullSrc.connect(hullLp);
+  hullLp.connect(hullRes);
+  hullRes.connect(hullGain);
+  hullGain.connect(panner);
+  bindScheduledCleanup(
+    hullSrc,
+    () => {
+      hullSrc.disconnect();
+      hullLp.disconnect();
+      hullRes.disconnect();
+      hullGain.disconnect();
+      releasePanner();
+    },
+    tracker,
+  );
+  hullSrc.start(time, randomBufferOffset(buffers.brownB, hullDur + 0.1), hullDur + 0.05);
+
+  // 2. Silky bow-wake hiss sliding past the hull (950-2400 Hz)
+  const wakeOnset = time + 0.04;
+  const wakeDur = 0.45 + Math.random() * 0.55;
+  const wakeSrc = ctx.createBufferSource();
+  wakeSrc.buffer = buffers.pinkB;
+  const wakeBp = ctx.createBiquadFilter();
+  wakeBp.type = 'bandpass';
+  wakeBp.frequency.setValueAtTime(1650 + Math.random() * 650, wakeOnset);
+  wakeBp.frequency.exponentialRampToValueAtTime(880 + Math.random() * 280, wakeOnset + wakeDur);
+  wakeBp.Q.value = 0.9;
+  const wakeGain = ctx.createGain();
+  wakeGain.gain.setValueAtTime(0.0001, wakeOnset);
+  wakeGain.gain.linearRampToValueAtTime(strength * (0.095 + intensity * 0.065), wakeOnset + 0.07);
+  wakeGain.gain.exponentialRampToValueAtTime(0.0001, wakeOnset + wakeDur);
+
+  wakeSrc.connect(wakeBp);
+  wakeBp.connect(wakeGain);
+  wakeGain.connect(panner);
+  bindScheduledCleanup(
+    wakeSrc,
+    () => {
+      wakeSrc.disconnect();
+      wakeBp.disconnect();
+      wakeGain.disconnect();
+      releasePanner();
+    },
+    tracker,
+  );
+  wakeSrc.start(wakeOnset, randomBufferOffset(buffers.pinkB, wakeDur + 0.1), wakeDur + 0.05);
 }
 
 /**

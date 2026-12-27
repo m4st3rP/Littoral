@@ -9,7 +9,7 @@ export type SoundLayerId =
   | 'foghorn'
   | 'bells';
 
-export type LayerVariant = 'a' | 'b' | 'c';
+export type LayerVariant = 'a' | 'b' | 'c' | 'd' | 'e' | 'f';
 
 export interface LayerConfig {
   enabled: boolean;
@@ -54,7 +54,8 @@ export interface LayerDescriptor {
   moderateLabel: string;
   stormyLabel: string;
   stormWeight: number;
-  variants: Record<LayerVariant, VariantMeta>;
+  variantOrder: LayerVariant[];
+  variants: Partial<Record<LayerVariant, VariantMeta>>;
 }
 
 export interface AudioTelemetry {

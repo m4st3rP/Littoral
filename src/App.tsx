@@ -269,7 +269,7 @@ export default function App() {
         return next;
       });
 
-      const label = LAYER_DESCRIPTORS[id].variants[variant].label;
+      const label = LAYER_DESCRIPTORS[id].variants[variant]?.label ?? variant.toUpperCase();
       showToast(`${LAYER_DESCRIPTORS[id].name}: ${label}`);
 
       if (isPlaying && (id === 'thunder' || id === 'birds' || id === 'foghorn' || id === 'bells')) {
@@ -299,6 +299,61 @@ export default function App() {
       setLayers((prev) => applyMasterStormSweep(prev, targetIntensity));
     },
     [setActivePresetId, setLayers],
+  );
+
+  const handleSetAllEnabled = useCallback(
+    (enabled: boolean) => {
+      setActivePresetId(null);
+      nextMixTauRef.current = 0.28;
+      setLayers((prev) => {
+        const next = cloneMix(prev);
+        for (const id of LAYER_ORDER) {
+          next[id].enabled = enabled;
+          if (enabled && next[id].level === 0) {
+            next[id].level = 45;
+          }
+        }
+        return next;
+      });
+      showToast(enabled ? 'Enabled all layers' : 'Disabled all layers');
+    },
+    [setActivePresetId, setLayers, showToast],
+  );
+
+  const handleSetAllLevels = useCallback(
+    (level: 0 | 100) => {
+      setActivePresetId(null);
+      nextMixTauRef.current = 0.25;
+      setLayers((prev) => {
+        const next = cloneMix(prev);
+        for (const id of LAYER_ORDER) {
+          next[id].level = level;
+        }
+        return next;
+      });
+      showToast(level === 0 ? 'All layer levels minimised (0%)' : 'All layer levels maximised (100%)');
+    },
+    [setActivePresetId, setLayers, showToast],
+  );
+
+  const handleSetAllIntensities = useCallback(
+    (intensity: 0 | 100) => {
+      setActivePresetId(null);
+      nextMixTauRef.current = 0.25;
+      setLayers((prev) => {
+        const next = cloneMix(prev);
+        for (const id of LAYER_ORDER) {
+          next[id].intensity = intensity;
+        }
+        return next;
+      });
+      showToast(
+        intensity === 0
+          ? 'All layer intensities minimised (0%)'
+          : 'All layer intensities maximised (100%)',
+      );
+    },
+    [setActivePresetId, setLayers, showToast],
   );
 
   const handleSelectPreset = useCallback(
@@ -811,30 +866,144 @@ export default function App() {
               }`}
             >
               <div
-                className="flex items-center justify-between gap-4 pb-4 border-b"
+                className="pb-4 border-b space-y-3.5"
                 style={{borderColor: 'var(--border-subtle)'}}
               >
-                <div>
-                  <h2 className="font-display text-xl font-medium tracking-tight">
-                    Coastal Sound Layers
-                  </h2>
-                  <p className="text-xs font-mono-data mt-0.5" style={{color: 'var(--text-muted)'}}>
-                    {activeLayerCount} of {LAYER_ORDER.length} active · Procedural non-repeating
-                    synthesis
-                  </p>
+                <div className="flex items-center justify-between gap-4">
+                  <div>
+                    <h2 className="font-display text-xl font-medium tracking-tight">
+                      Coastal Sound Layers
+                    </h2>
+                    <p
+                      className="text-xs font-mono-data mt-0.5"
+                      style={{color: 'var(--text-muted)'}}
+                    >
+                      {activeLayerCount} of {LAYER_ORDER.length} active · Procedural non-repeating
+                      synthesis
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleResetToCalm}
+                    title={`Reset to ${BUILT_IN_PRESETS[0].name}`}
+                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border px-3 text-xs font-medium transition-colors hover:bg-white/10 whitespace-nowrap shrink-0 cursor-pointer"
+                    style={{
+                      borderColor: 'var(--border-subtle)',
+                      color: 'var(--text-muted)',
+                    }}
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                    Reset
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  onClick={handleResetToCalm}
-                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border px-3 text-xs font-medium transition-colors hover:bg-white/10 whitespace-nowrap shrink-0 cursor-pointer"
-                  style={{
-                    borderColor: 'var(--border-subtle)',
-                    color: 'var(--text-muted)',
-                  }}
+
+                {/* All-Layers Quick Batch Controls */}
+                <div
+                  className="grid grid-cols-1 sm:grid-cols-3 gap-2"
+                  role="group"
+                  aria-label="All layers batch controls"
                 >
-                  <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-                  Calm Cove
-                </button>
+                  <div className="rounded-xl bg-black/20 p-1.5 flex items-center justify-between gap-1.5">
+                    <span
+                      className="text-[11px] font-medium pl-1.5 shrink-0"
+                      style={{color: 'var(--text-muted)'}}
+                    >
+                      Layers
+                    </span>
+                    <div className="grid grid-cols-2 gap-1 flex-1 max-w-[152px]">
+                      <button
+                        type="button"
+                        onClick={() => handleSetAllEnabled(true)}
+                        disabled={activeLayerCount === LAYER_ORDER.length}
+                        className="min-h-[32px] rounded-lg px-2 text-xs font-medium transition-colors hover:bg-white/10 disabled:opacity-40 disabled:cursor-default whitespace-nowrap cursor-pointer"
+                        style={{
+                          backgroundColor: 'var(--surface-elevated)',
+                          color: 'var(--text-primary)',
+                        }}
+                      >
+                        All On
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleSetAllEnabled(false)}
+                        disabled={activeLayerCount === 0}
+                        className="min-h-[32px] rounded-lg px-2 text-xs font-medium transition-colors hover:bg-white/10 disabled:opacity-40 disabled:cursor-default whitespace-nowrap cursor-pointer"
+                        style={{
+                          backgroundColor: 'var(--surface-elevated)',
+                          color: 'var(--text-muted)',
+                        }}
+                      >
+                        All Off
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="rounded-xl bg-black/20 p-1.5 flex items-center justify-between gap-1.5">
+                    <span
+                      className="text-[11px] font-medium pl-1.5 shrink-0"
+                      style={{color: 'var(--text-muted)'}}
+                    >
+                      Levels
+                    </span>
+                    <div className="grid grid-cols-2 gap-1 flex-1 max-w-[152px]">
+                      <button
+                        type="button"
+                        onClick={() => handleSetAllLevels(0)}
+                        className="min-h-[32px] rounded-lg px-2 text-xs font-medium transition-colors hover:bg-white/10 whitespace-nowrap cursor-pointer"
+                        style={{
+                          backgroundColor: 'var(--surface-elevated)',
+                          color: 'var(--text-muted)',
+                        }}
+                      >
+                        Min
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleSetAllLevels(100)}
+                        className="min-h-[32px] rounded-lg px-2 text-xs font-medium transition-colors hover:bg-white/10 whitespace-nowrap cursor-pointer"
+                        style={{
+                          backgroundColor: 'var(--surface-elevated)',
+                          color: 'var(--text-primary)',
+                        }}
+                      >
+                        Max
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="rounded-xl bg-black/20 p-1.5 flex items-center justify-between gap-1.5">
+                    <span
+                      className="text-[11px] font-medium pl-1.5 shrink-0"
+                      style={{color: 'var(--text-muted)'}}
+                    >
+                      Intensity
+                    </span>
+                    <div className="grid grid-cols-2 gap-1 flex-1 max-w-[152px]">
+                      <button
+                        type="button"
+                        onClick={() => handleSetAllIntensities(0)}
+                        className="min-h-[32px] rounded-lg px-2 text-xs font-medium transition-colors hover:bg-white/10 whitespace-nowrap cursor-pointer"
+                        style={{
+                          backgroundColor: 'var(--surface-elevated)',
+                          color: 'var(--text-muted)',
+                        }}
+                      >
+                        Min
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleSetAllIntensities(100)}
+                        className="min-h-[32px] rounded-lg px-2 text-xs font-medium transition-colors hover:bg-white/10 whitespace-nowrap cursor-pointer"
+                        style={{
+                          backgroundColor: 'var(--surface-elevated)',
+                          color: 'var(--text-primary)',
+                        }}
+                      >
+                        Max
+                      </button>
+                    </div>
+                  </div>
+                </div>
               </div>
 
               <div className="divide-y mt-2" style={{borderColor: 'var(--border-subtle)'}}>

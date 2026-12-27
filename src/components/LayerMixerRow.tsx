@@ -40,7 +40,6 @@ const LAYER_ICONS: Record<SoundLayerId, React.ComponentType<{className?: string}
   bells: Bell,
 };
 
-const VARIANTS: LayerVariant[] = ['a', 'b', 'c'];
 const SPORADIC_LAYERS: SoundLayerId[] = ['thunder', 'birds', 'foghorn', 'bells'];
 
 export const LayerMixerRow: React.FC<LayerMixerRowProps> = React.memo(({
@@ -57,8 +56,9 @@ export const LayerMixerRow: React.FC<LayerMixerRowProps> = React.memo(({
 }) => {
   const descriptor = LAYER_DESCRIPTORS[id];
   const Icon = LAYER_ICONS[id];
-  const activeVariant: LayerVariant = config.variant || 'a';
-  const variantMeta = descriptor.variants[activeVariant];
+  const activeVariant: LayerVariant =
+    config.variant && descriptor.variants[config.variant] ? config.variant : 'a';
+  const variantMeta = descriptor.variants[activeVariant] ?? descriptor.variants.a!;
   const canAudition = SPORADIC_LAYERS.includes(id) && config.enabled && isPlaying && Boolean(onAudition);
 
   const shownIntensity = Math.round(
@@ -132,15 +132,15 @@ export const LayerMixerRow: React.FC<LayerMixerRowProps> = React.memo(({
         </div>
       </div>
 
-      {/* A / B / C Acoustic Variant Switcher */}
+      {/* Acoustic Variant Switcher (1x3 for standard layers, 2x3 for Ocean Waves) */}
       <div
         className="mt-3 grid grid-cols-3 gap-1 rounded-xl p-1 bg-black/20"
         role="group"
         aria-label={`${descriptor.name} sound options`}
       >
-        {VARIANTS.map((vKey) => {
+        {descriptor.variantOrder.map((vKey) => {
           const isSelected = activeVariant === vKey;
-          const vLabel = descriptor.variants[vKey].label;
+          const vLabel = descriptor.variants[vKey]?.label ?? vKey.toUpperCase();
           return (
             <button
               key={vKey}
@@ -189,6 +189,35 @@ export const LayerMixerRow: React.FC<LayerMixerRowProps> = React.memo(({
               } as React.CSSProperties
             }
           />
+          <div
+            className="flex items-center justify-between text-[11px] -mt-2"
+            style={{color: 'var(--text-muted)'}}
+          >
+            <button
+              type="button"
+              onClick={() => onLevelChange(id, 0)}
+              aria-label={`Minimise ${descriptor.name} level`}
+              className="hover:underline cursor-pointer transition-opacity hover:opacity-100 opacity-85"
+            >
+              Min
+            </button>
+            <button
+              type="button"
+              onClick={() => onLevelChange(id, 50)}
+              aria-label={`Set ${descriptor.name} level to 50%`}
+              className="hover:underline cursor-pointer transition-opacity hover:opacity-100 opacity-85"
+            >
+              50%
+            </button>
+            <button
+              type="button"
+              onClick={() => onLevelChange(id, 100)}
+              aria-label={`Maximise ${descriptor.name} level`}
+              className="hover:underline cursor-pointer transition-opacity hover:opacity-100 opacity-85"
+            >
+              Max
+            </button>
+          </div>
         </div>
 
         <div>
@@ -224,9 +253,30 @@ export const LayerMixerRow: React.FC<LayerMixerRowProps> = React.memo(({
             className="flex items-center justify-between text-[11px] -mt-2"
             style={{color: 'var(--text-muted)'}}
           >
-            <span>Calm</span>
-            <span>Moderate</span>
-            <span>Stormy</span>
+            <button
+              type="button"
+              onClick={() => onIntensityChange(id, 0)}
+              aria-label={`Minimise ${descriptor.name} intensity`}
+              className="hover:underline cursor-pointer transition-opacity hover:opacity-100 opacity-85"
+            >
+              Calm
+            </button>
+            <button
+              type="button"
+              onClick={() => onIntensityChange(id, 50)}
+              aria-label={`Set ${descriptor.name} intensity to 50%`}
+              className="hover:underline cursor-pointer transition-opacity hover:opacity-100 opacity-85"
+            >
+              Moderate
+            </button>
+            <button
+              type="button"
+              onClick={() => onIntensityChange(id, 100)}
+              aria-label={`Maximise ${descriptor.name} intensity`}
+              className="hover:underline cursor-pointer transition-opacity hover:opacity-100 opacity-85"
+            >
+              Stormy
+            </button>
           </div>
         </div>
       </div>

@@ -7,6 +7,8 @@ import {
   spawnFallbackGullCall,
   spawnFoghornEvent,
   spawnHarborBellFallback,
+  spawnHarborLapSlap,
+  spawnHullChopSlap,
   spawnPebbleCluster,
   spawnPlungingWaveCrash,
   spawnPuddleDrop,
@@ -57,6 +59,7 @@ export class CoastalAudioEngine {
     sprayFilter: BiquadFilterNode;
     bubbleGain: GainNode;
     panner: StereoPannerNode;
+    revSend: GainNode;
   } | null = null;
 
   private rainNodes: {
@@ -348,6 +351,7 @@ export class CoastalAudioEngine {
     if (this.isInitialized && this.ctx) {
       if (waveVarChanged && this.isRunning) {
         this.nextWaveAt = Math.min(this.nextWaveAt, this.ctx.currentTime + 0.12);
+        this.nextSecondaryWaveAt = Math.min(this.nextSecondaryWaveAt, this.ctx.currentTime + 0.45);
       }
       this.applyAllParameters(smoothSeconds);
     }
@@ -821,6 +825,7 @@ export class CoastalAudioEngine {
       sprayFilter,
       bubbleGain,
       panner,
+      revSend: waveRevSend,
     };
   }
 
@@ -1099,12 +1104,23 @@ export class CoastalAudioEngine {
     const toGain = (enabled: boolean, level: number, scale: number) =>
       enabled ? Math.pow(level / 100, 1.35) * scale : 0;
 
-    // 1. Waves parameters per variant (A/B/C loudness-matched to ~-28 LUFS at 70%/50%)
+    // 1. Waves parameters across all 6 coastal variants (loudness-matched to ~-28 LUFS at 70%/50%)
     if (this.wavesNodes) {
       const w = this.mix.waves;
       const wi = w.intensity / 100;
       const v = w.variant || 'a';
-      const waveVarTrim = v === 'c' ? 0.82 : 1.0;
+      const waveVarTrim =
+        v === 'c'
+          ? 2.02 // Harbor Lapping (non-breaking gentle chop, piling slaps & bubbles)
+          : v === 'd'
+            ? 0.78 // Rocky Surge (heavier cliff slams & upward spray plumes)
+            : v === 'e'
+              ? 1.62 // Distant Swell (air-absorbed far-field horizon bed, zero crashes)
+              : v === 'f'
+                ? 1.5 // Open Sea / Hull Wash (steady offshore wake & waterline chop)
+                : v === 'b'
+                  ? 1.24 // Spilling Beach
+                  : 1.0; // Plunging Surf
       this.wavesNodes.outGain.gain.setTargetAtTime(
         toGain(w.enabled, w.level, 0.94 * waveVarTrim),
         now,
@@ -1113,26 +1129,59 @@ export class CoastalAudioEngine {
       this.setLiquidParamStepped('foamEnabled', w.enabled && w.level > 0 ? 1 : 0, now);
 
       if (v === 'c') {
+        // Harbor Lapping: warm close water slosh, prominent bubbles, intimate low reverb
         this.wavesNodes.crestFilter.type = 'lowpass';
-        this.wavesNodes.crestFilter.Q.setTargetAtTime(0.45, now, tau);
-        this.wavesNodes.crestNotch.gain.setTargetAtTime(-7.0, now, tau);
-        this.wavesNodes.foamHp.frequency.setTargetAtTime(3500, now, tau);
-        this.wavesNodes.foamShelf.gain.setTargetAtTime(-1.0, now, tau);
-        this.wavesNodes.bubbleGain.gain.setTargetAtTime(0.04, now, tau);
+        this.wavesNodes.crestFilter.Q.setTargetAtTime(0.65, now, tau);
+        this.wavesNodes.crestNotch.gain.setTargetAtTime(-3.5, now, tau);
+        this.wavesNodes.foamHp.frequency.setTargetAtTime(2600, now, tau);
+        this.wavesNodes.foamShelf.gain.setTargetAtTime(-3.0, now, tau);
+        this.wavesNodes.bubbleGain.gain.setTargetAtTime(0.32 + wi * 0.18, now, tau);
+        this.wavesNodes.revSend.gain.setTargetAtTime(0.11, now, tau);
+      } else if (v === 'd') {
+        // Rocky Surge: steep cliff impact, crisp upward spray, turbulent cavern rebound
+        this.wavesNodes.crestFilter.type = 'lowpass';
+        this.wavesNodes.crestFilter.Q.setTargetAtTime(0.58, now, tau);
+        this.wavesNodes.crestNotch.gain.setTargetAtTime(-4.0, now, tau);
+        this.wavesNodes.foamHp.frequency.setTargetAtTime(3200, now, tau);
+        this.wavesNodes.foamShelf.gain.setTargetAtTime(1.8, now, tau);
+        this.wavesNodes.bubbleGain.gain.setTargetAtTime(0.16 + wi * 0.1, now, tau);
+        this.wavesNodes.revSend.gain.setTargetAtTime(0.22, now, tau);
+      } else if (v === 'e') {
+        // Distant Swell: ISO air-absorbed far-field ocean breath, veiled highs, wide reverb
+        this.wavesNodes.crestFilter.type = 'lowpass';
+        this.wavesNodes.crestFilter.Q.setTargetAtTime(0.42, now, tau);
+        this.wavesNodes.crestNotch.gain.setTargetAtTime(-7.5, now, tau);
+        this.wavesNodes.foamHp.frequency.setTargetAtTime(2400, now, tau);
+        this.wavesNodes.foamShelf.gain.setTargetAtTime(-8.0, now, tau);
+        this.wavesNodes.bubbleGain.gain.setTargetAtTime(0.015, now, tau);
+        this.wavesNodes.revSend.gain.setTargetAtTime(0.42, now, tau);
+      } else if (v === 'f') {
+        // Open Sea / Hull Wash: continuous silky hull wake, balanced waterline bubbles
+        this.wavesNodes.crestFilter.type = 'lowpass';
+        this.wavesNodes.crestFilter.Q.setTargetAtTime(0.5, now, tau);
+        this.wavesNodes.crestNotch.gain.setTargetAtTime(-4.5, now, tau);
+        this.wavesNodes.foamHp.frequency.setTargetAtTime(2900, now, tau);
+        this.wavesNodes.foamShelf.gain.setTargetAtTime(0.4, now, tau);
+        this.wavesNodes.bubbleGain.gain.setTargetAtTime(0.18 + wi * 0.1, now, tau);
+        this.wavesNodes.revSend.gain.setTargetAtTime(0.12, now, tau);
       } else if (v === 'b') {
+        // Spilling Beach: gentle sandy-slope breakers & lush lacy velvet foam
         this.wavesNodes.crestFilter.type = 'lowpass';
         this.wavesNodes.crestFilter.Q.setTargetAtTime(0.5, now, tau);
         this.wavesNodes.crestNotch.gain.setTargetAtTime(-6.0, now, tau);
         this.wavesNodes.foamHp.frequency.setTargetAtTime(3600, now, tau);
         this.wavesNodes.foamShelf.gain.setTargetAtTime(1.5, now, tau);
         this.wavesNodes.bubbleGain.gain.setTargetAtTime(0.11 + wi * 0.07, now, tau);
+        this.wavesNodes.revSend.gain.setTargetAtTime(0.16, now, tau);
       } else {
+        // Plunging Surf: classic 6-layer hydro-acoustic beach breakers
         this.wavesNodes.crestFilter.type = 'lowpass';
         this.wavesNodes.crestFilter.Q.setTargetAtTime(0.54, now, tau);
         this.wavesNodes.crestNotch.gain.setTargetAtTime(-5.5, now, tau);
         this.wavesNodes.foamHp.frequency.setTargetAtTime(3800, now, tau);
         this.wavesNodes.foamShelf.gain.setTargetAtTime(2.0, now, tau);
         this.wavesNodes.bubbleGain.gain.setTargetAtTime(0.13 + wi * 0.09, now, tau);
+        this.wavesNodes.revSend.gain.setTargetAtTime(0.16, now, tau);
       }
     }
 
@@ -1399,17 +1448,65 @@ export class CoastalAudioEngine {
         0.1 * Math.sin((t * 2 * Math.PI) / 13.1 + 2.3);
 
       if (now >= this.nextWaveAt) {
-        const periodScale = waveVar === 'b' ? 1.15 : 1.0;
-        const minPeriod = (9.2 - wi * 4.5) * periodScale;
-        const maxPeriod = (14.4 - wi * 6.0) * periodScale;
-        const duration = minPeriod + Math.random() * (maxPeriod - minPeriod);
-        const peakRatio = 0.31 + Math.random() * 0.1 - wi * 0.05;
+        let minPeriod: number;
+        let maxPeriod: number;
+        let peakRatio: number;
+        let panStart: number;
+        let panEnd: number;
+        let overlap: number;
+
+        if (waveVar === 'c') {
+          // Harbor Lapping: short, irregular sheltered chop
+          minPeriod = 2.0 - wi * 0.75;
+          maxPeriod = 4.1 - wi * 1.4;
+          peakRatio = 0.28 + Math.random() * 0.14;
+          panStart = (Math.random() - 0.5) * 1.3;
+          panEnd = Math.max(-0.72, Math.min(0.72, panStart + (Math.random() - 0.5) * 0.35));
+          overlap = 0.45 + Math.random() * 0.28 - wi * 0.1;
+        } else if (waveVar === 'd') {
+          // Rocky Surge: steep cliff buildup & rapid surge
+          minPeriod = 8.2 - wi * 3.8;
+          maxPeriod = 12.6 - wi * 5.0;
+          peakRatio = 0.22 + Math.random() * 0.07 - wi * 0.03;
+          const peelDir = Math.random() < 0.5 ? 1 : -1;
+          panStart = peelDir * (0.15 + Math.random() * 0.42);
+          panEnd = panStart * 0.55 + (Math.random() - 0.5) * 0.25;
+          const setGap = waveGroupEnv < 0.48 ? 1.02 : 0.76;
+          overlap = setGap + Math.random() * 0.26 - wi * 0.15;
+        } else if (waveVar === 'e') {
+          // Distant Swell: very slow far-field horizon breath, wide diffuse stereo center
+          minPeriod = 13.5 - wi * 4.5;
+          maxPeriod = 20.5 - wi * 6.5;
+          peakRatio = 0.42 + Math.random() * 0.09;
+          panStart = (Math.random() - 0.5) * 0.26;
+          panEnd = (Math.random() - 0.5) * 0.26;
+          overlap = 0.62 + Math.random() * 0.18;
+        } else if (waveVar === 'f') {
+          // Open Sea / Hull Wash: steady offshore rolling swell passing port <-> starboard
+          minPeriod = 6.2 - wi * 2.1;
+          maxPeriod = 9.8 - wi * 3.1;
+          peakRatio = 0.44 + Math.random() * 0.1;
+          const side = Math.random() < 0.5 ? 1 : -1;
+          panStart = side * (0.18 + Math.random() * 0.24);
+          panEnd = -side * (0.14 + Math.random() * 0.22);
+          overlap = 0.56 + Math.random() * 0.2 - wi * 0.08;
+        } else {
+          // Plunging Surf ('a') & Spilling Beach ('b')
+          const periodScale = waveVar === 'b' ? 1.15 : 1.0;
+          minPeriod = (9.2 - wi * 4.5) * periodScale;
+          maxPeriod = (14.4 - wi * 6.0) * periodScale;
+          peakRatio = 0.31 + Math.random() * 0.1 - wi * 0.05;
+          const peelDir = Math.random() < 0.5 ? 1 : -1;
+          const peelSpan = 0.32 + wi * 0.36;
+          panStart = peelDir * (-peelSpan * (0.45 + Math.random() * 0.45));
+          panEnd = peelDir * (peelSpan * (0.45 + Math.random() * 0.45));
+          const setGap = waveGroupEnv < 0.48 ? 1.08 : 0.78;
+          overlap = setGap + Math.random() * 0.28 - wi * 0.16;
+        }
+
+        const duration = minPeriod + Math.random() * Math.max(0.4, maxPeriod - minPeriod);
         const setBoost = 0.62 + waveGroupEnv * 0.52;
         const amplitude = Math.min(1.18, (0.45 + Math.random() * 0.55) * setBoost);
-        const peelDir = Math.random() < 0.5 ? 1 : -1;
-        const peelSpan = 0.32 + wi * 0.36;
-        const panStart = peelDir * (-peelSpan * (0.45 + Math.random() * 0.45));
-        const panEnd = peelDir * (peelSpan * (0.45 + Math.random() * 0.45));
 
         this.activeWaves.push({
           startTime: now,
@@ -1421,24 +1518,40 @@ export class CoastalAudioEngine {
           plunged: false,
         });
 
-        const setGap = waveGroupEnv < 0.48 ? 1.08 : 0.78;
-        const overlap = setGap + Math.random() * 0.28 - wi * 0.16;
-        this.nextWaveAt = now + duration * Math.max(0.52, overlap);
+        this.nextWaveAt = now + duration * Math.max(0.38, overlap);
       }
 
-      if (wi > 0.48 && waveVar !== 'c' && now >= this.nextSecondaryWaveAt) {
-        const duration = 5.8 + Math.random() * 4.2;
-        const panStart = (Math.random() - 0.5) * 0.8;
+      const allowSecondary =
+        waveVar === 'c'
+          ? true
+          : waveVar === 'f'
+            ? wi > 0.22
+            : waveVar !== 'e' && wi > 0.48;
+      if (allowSecondary && now >= this.nextSecondaryWaveAt) {
+        const isChop = waveVar === 'c';
+        const isHull = waveVar === 'f';
+        const duration = isChop
+          ? 1.5 + Math.random() * 1.8
+          : isHull
+            ? 3.4 + Math.random() * 2.6
+            : 5.8 + Math.random() * 4.2;
+        const panStart = (Math.random() - 0.5) * (isChop ? 1.35 : 0.85);
         this.activeWaves.push({
           startTime: now,
           duration,
-          peakRatio: 0.29 + Math.random() * 0.08,
-          amplitude: 0.38 + wi * 0.42 * Math.random(),
+          peakRatio: isChop ? 0.3 : 0.34 + Math.random() * 0.08,
+          amplitude: (isChop ? 0.35 : 0.38) + wi * 0.4 * Math.random(),
           panStart,
-          panEnd: Math.max(-0.65, Math.min(0.65, panStart + (Math.random() - 0.5) * 0.55)),
+          panEnd: Math.max(-0.7, Math.min(0.7, panStart + (Math.random() - 0.5) * 0.48)),
           plunged: false,
         });
-        this.nextSecondaryWaveAt = now + (12 - wi * 5.8) + Math.random() * 7.5;
+        this.nextSecondaryWaveAt =
+          now +
+          (isChop
+            ? 1.1 + Math.random() * (2.2 - wi * 1.1)
+            : isHull
+              ? 3.2 - wi * 1.4 + Math.random() * 3.0
+              : 12 - wi * 5.8 + Math.random() * 7.5);
       }
 
       let totalSwell = 0;
@@ -1457,10 +1570,10 @@ export class CoastalAudioEngine {
         let swellEnv: number;
         if (u < w.peakRatio) {
           const rise = u / w.peakRatio;
-          swellEnv = Math.pow(Math.sin(rise * Math.PI * 0.5), 1.85);
+          swellEnv = Math.pow(Math.sin(rise * Math.PI * 0.5), waveVar === 'd' ? 2.1 : 1.85);
         } else {
           const fall = (u - w.peakRatio) / (1 - w.peakRatio);
-          swellEnv = Math.pow(Math.cos(fall * Math.PI * 0.5), 1.35);
+          swellEnv = Math.pow(Math.cos(fall * Math.PI * 0.5), waveVar === 'd' ? 1.65 : 1.35);
         }
 
         const amp = swellEnv * w.amplitude;
@@ -1471,24 +1584,50 @@ export class CoastalAudioEngine {
         weightedPan += curPan * amp;
         panWeight += amp;
 
-        if (
-          !w.plunged &&
-          this.wavesNodes &&
-          waveVar !== 'c' &&
-          u >= w.peakRatio * 0.8 &&
-          w.amplitude * (0.45 + wi * 0.75) > (waveVar === 'b' ? 0.52 : 0.36)
-        ) {
-          w.plunged = true;
-          spawnPlungingWaveCrash(
-            this.ctx,
-            this.buffers,
-            this.wavesNodes.subDuckGain,
-            now,
-            w,
-            wi,
-            waveVar,
-            this.sporadicTracker,
-          );
+        // Variant-specific wave crest transient impacts
+        if (!w.plunged && this.wavesNodes && u >= w.peakRatio * 0.8) {
+          if (waveVar === 'c') {
+            if (w.amplitude * (0.55 + wi * 0.55) > 0.34) {
+              w.plunged = true;
+              spawnHarborLapSlap(
+                this.ctx,
+                this.buffers,
+                this.wavesNodes.outGain,
+                now,
+                w,
+                wi,
+                this.sporadicTracker,
+              );
+            }
+          } else if (waveVar === 'f') {
+            if (w.amplitude * (0.48 + wi * 0.62) > 0.36) {
+              w.plunged = true;
+              spawnHullChopSlap(
+                this.ctx,
+                this.buffers,
+                this.wavesNodes.outGain,
+                now,
+                w,
+                wi,
+                this.sporadicTracker,
+              );
+            }
+          } else if (waveVar !== 'e') {
+            const impactThresh = waveVar === 'b' ? 0.52 : waveVar === 'd' ? 0.3 : 0.36;
+            if (w.amplitude * (0.45 + wi * 0.75) > impactThresh) {
+              w.plunged = true;
+              spawnPlungingWaveCrash(
+                this.ctx,
+                this.buffers,
+                this.wavesNodes.subDuckGain,
+                now,
+                w,
+                wi,
+                waveVar,
+                this.sporadicTracker,
+              );
+            }
+          }
         }
 
         if (u >= w.peakRatio * 0.65) {
@@ -1518,7 +1657,15 @@ export class CoastalAudioEngine {
       this.telemetry.backwashEnergy = Math.min(1, backwashEnergy);
 
       if (this.wavesNodes) {
-        const bedFloor = (waveVar === 'c' ? 0.09 : 0.07) + wi * 0.14;
+        const bedBase =
+          waveVar === 'e'
+            ? 0.12
+            : waveVar === 'f'
+              ? 0.11
+              : waveVar === 'c'
+                ? 0.06
+                : 0.07;
+        const bedFloor = bedBase + wi * (waveVar === 'c' ? 0.09 : 0.14);
         this.wavesNodes.baseBedGain.gain.setTargetAtTime(bedFloor * infragravity, now, 0.35);
 
         let swellGainTarget = 0.06 + Math.pow(waveEnergy, 1.2) * (0.38 + wi * 0.42);
@@ -1527,21 +1674,62 @@ export class CoastalAudioEngine {
         let crestFreqTarget = 1750 + crestWallEnergy * (950 + wi * 1250);
         let foamGainTarget = Math.pow(Math.max(0, backwashEnergy - 0.04), 1.15) * (0.048 + wi * 0.065);
         let sprayGainTarget = Math.pow(Math.max(0, crestWallEnergy - 0.3), 1.6) * (0.014 + wi * 0.055);
+        let waveBubRate = 5 + Math.min(1, crestWallEnergy * 0.65 + backwashEnergy * 0.55) * (14 + wi * 36);
+        let waveBubGain = 0.12 + Math.min(1, crestWallEnergy * 0.65 + backwashEnergy * 0.55) * (0.28 + wi * 0.3);
 
         if (waveVar === 'b') {
+          // Spilling Beach: softer swell & lush extended velvet foam swash
           swellGainTarget = 0.07 + Math.pow(waveEnergy, 1.15) * (0.34 + wi * 0.36);
           swellFreqTarget = 110 + waveEnergy * (100 + wi * 140);
           crestGainTarget = 0.016 + Math.pow(crestWallEnergy, 1.25) * (0.22 + wi * 0.38);
           crestFreqTarget = 1550 + crestWallEnergy * (850 + wi * 1150);
           foamGainTarget = Math.pow(Math.max(0, backwashEnergy - 0.03), 1.1) * (0.058 + wi * 0.072);
         } else if (waveVar === 'c') {
-          const washDrive = Math.min(1.15, waveEnergy * 0.4 + backwashEnergy * 0.8);
-          swellGainTarget = 0.09 + waveEnergy * (0.45 + wi * 0.44);
-          swellFreqTarget = 100 + waveEnergy * (115 + wi * 150);
-          crestGainTarget = 0.015 + Math.pow(washDrive, 1.4) * (0.28 + wi * 0.44);
-          crestFreqTarget = 420 + washDrive * (1200 + wi * 1850);
-          foamGainTarget = Math.pow(Math.max(0, backwashEnergy - 0.06), 1.3) * (0.028 + wi * 0.04);
-          sprayGainTarget = Math.pow(Math.max(0, backwashEnergy - 0.08), 1.35) * (0.05 + wi * 0.13);
+          // Harbor Lapping: gentle low water movement, soft slosh (no surf roar), lively bubbles
+          swellGainTarget = 0.055 + Math.pow(waveEnergy, 1.05) * (0.22 + wi * 0.24);
+          swellFreqTarget = 90 + waveEnergy * (65 + wi * 85);
+          crestGainTarget = 0.01 + Math.pow(crestWallEnergy, 1.15) * (0.065 + wi * 0.11);
+          crestFreqTarget = 380 + crestWallEnergy * (320 + wi * 420);
+          foamGainTarget = Math.pow(Math.max(0, backwashEnergy - 0.04), 1.2) * (0.012 + wi * 0.02);
+          sprayGainTarget = 0.0001;
+          const lapDrive = Math.min(1, waveEnergy * 0.7 + crestWallEnergy * 0.5);
+          waveBubRate = 12 + lapDrive * (24 + wi * 42);
+          waveBubGain = 0.24 + lapDrive * (0.34 + wi * 0.26);
+        } else if (waveVar === 'd') {
+          // Rocky Surge: heavy cliff swell, muscular surge wall, strong upward spray, shorter foam tail
+          swellGainTarget = 0.075 + Math.pow(waveEnergy, 1.25) * (0.44 + wi * 0.48);
+          swellFreqTarget = 110 + waveEnergy * (135 + wi * 185);
+          crestGainTarget = 0.015 + Math.pow(crestWallEnergy, 1.4) * (0.28 + wi * 0.48);
+          crestFreqTarget = 1300 + crestWallEnergy * (1050 + wi * 1350);
+          foamGainTarget = Math.pow(Math.max(0, backwashEnergy - 0.08), 1.35) * (0.032 + wi * 0.045);
+          sprayGainTarget = Math.pow(Math.max(0, crestWallEnergy - 0.18), 1.35) * (0.042 + wi * 0.115);
+          const surgeDrive = Math.min(1, crestWallEnergy * 0.85 + backwashEnergy * 0.4);
+          waveBubRate = 7 + surgeDrive * (18 + wi * 40);
+          waveBubGain = 0.16 + surgeDrive * (0.32 + wi * 0.3);
+        } else if (waveVar === 'e') {
+          // Distant Swell: deep veiled horizon rollers, air-absorbed <1.1 kHz, zero close hiss/bubbles
+          const slowBreath = 0.72 + 0.28 * Math.sin((t * 2 * Math.PI) / 16.5);
+          swellGainTarget = (0.12 + Math.pow(waveEnergy, 1.05) * (0.36 + wi * 0.34)) * slowBreath;
+          swellFreqTarget = 85 + waveEnergy * (75 + wi * 95);
+          crestGainTarget = (0.038 + Math.pow(waveEnergy * 0.6 + crestWallEnergy * 0.4, 1.15) * (0.14 + wi * 0.22)) * slowBreath;
+          crestFreqTarget = 340 + waveEnergy * (340 + wi * 480);
+          foamGainTarget = 0.0001;
+          sprayGainTarget = 0.0001;
+          waveBubRate = 0;
+          waveBubGain = 0;
+        } else if (waveVar === 'f') {
+          // Open Sea / Hull Wash: steady offshore wake hiss + rhythmic port/starboard rolling swell
+          const hullRoll = 0.8 + 0.2 * Math.sin((t * 2 * Math.PI) / (7.8 - wi * 2.2));
+          swellGainTarget = (0.1 + Math.pow(waveEnergy, 1.05) * (0.3 + wi * 0.32)) * hullRoll;
+          swellFreqTarget = 92 + waveEnergy * (82 + wi * 108);
+          // Continuous hull-passing wake floor so it feels like moving/drifting through open water
+          crestGainTarget = (0.075 + wi * 0.095 + Math.pow(crestWallEnergy, 1.1) * (0.11 + wi * 0.18)) * hullRoll;
+          crestFreqTarget = 680 + (0.35 + crestWallEnergy * 0.65) * (540 + wi * 780);
+          foamGainTarget = (0.016 + Math.pow(Math.max(0, waveEnergy - 0.12), 1.05) * (0.022 + wi * 0.032)) * hullRoll;
+          sprayGainTarget = Math.pow(Math.max(0, crestWallEnergy - 0.35), 1.5) * (0.012 + wi * 0.035);
+          const wakeDrive = Math.min(1, 0.3 + waveEnergy * 0.45 + crestWallEnergy * 0.35);
+          waveBubRate = 8 + wakeDrive * (14 + wi * 26);
+          waveBubGain = 0.16 + wakeDrive * (0.22 + wi * 0.22);
         }
 
         this.wavesNodes.swellGain.gain.setTargetAtTime(swellGainTarget, now, 0.16);
@@ -1550,13 +1738,13 @@ export class CoastalAudioEngine {
         this.wavesNodes.crestFilter.frequency.setTargetAtTime(crestFreqTarget, now, 0.18);
         this.wavesNodes.foamGain.gain.setTargetAtTime(foamGainTarget, now, 0.14);
         this.wavesNodes.sprayGain.gain.setTargetAtTime(sprayGainTarget, now, 0.14);
-        this.wavesNodes.panner.pan.setTargetAtTime(Math.max(-0.62, Math.min(0.62, avgPan)), now, 0.22);
+        this.wavesNodes.panner.pan.setTargetAtTime(Math.max(-0.68, Math.min(0.68, avgPan)), now, 0.22);
 
-        const foamPps = 380 + backwashEnergy * 340 + wi * 220;
-        const waveBubDrive = Math.min(1, crestWallEnergy * 0.65 + backwashEnergy * 0.55);
-        const waveBubRate = waveVar === 'c' ? 3 : 5 + waveBubDrive * (14 + wi * 36);
-        const waveBubGain = waveVar === 'c' ? 0.05 : 0.12 + waveBubDrive * (0.28 + wi * 0.3);
-        this.setLiquidParamStepped('foamEnabled', 1, now);
+        const foamPps =
+          waveVar === 'f'
+            ? 480 + waveEnergy * 240 + wi * 200
+            : 380 + backwashEnergy * 340 + wi * 220;
+        this.setLiquidParamStepped('foamEnabled', waveVar === 'e' ? 0 : 1, now);
         this.setWorkletParam('foamDensity', foamPps, now, 0.2);
         this.setWorkletParam('waveBubbleRate', waveBubRate, now, 0.16);
         this.setWorkletParam('waveBubbleGain', waveBubGain, now, 0.16);

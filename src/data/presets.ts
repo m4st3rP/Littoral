@@ -1,4 +1,10 @@
-import {CoastalPreset, LayerDescriptor, LayerMixMap, SoundLayerId} from '../types/soundscape';
+import {
+  CoastalPreset,
+  LayerDescriptor,
+  LayerMixMap,
+  LayerVariant,
+  SoundLayerId,
+} from '../types/soundscape';
 
 export const LAYER_ORDER: SoundLayerId[] = [
   'waves',
@@ -16,14 +22,15 @@ export const LAYER_DESCRIPTORS: Record<SoundLayerId, LayerDescriptor> = {
   waves: {
     id: 'waves',
     name: 'Ocean Waves',
-    subtitle: '6-layer hydro-acoustic surf swells, plunging air-tube impact, and velvet foam swash',
+    subtitle: 'Physically modeled surf, harbor lapping, cliff surges, far-field swells, and hull wake',
     calmLabel: 'Lapping Cove',
     moderateLabel: 'Rolling Surf',
     stormyLabel: 'Atlantic Breakers',
     stormWeight: 1.0,
+    variantOrder: ['a', 'b', 'c', 'd', 'e', 'f'],
     variants: {
       a: {
-        label: 'Hydro-Acoustic',
+        label: 'Plunging Surf',
         character: '6-layer plunging air-tube thump, lateral Hinze surf wall, velvet foam & bubbles',
       },
       b: {
@@ -31,8 +38,20 @@ export const LAYER_DESCRIPTORS: Record<SoundLayerId, LayerDescriptor> = {
         character: 'Gentle sandy-slope spilling breakers with lush phase-lagged velvet foam swash',
       },
       c: {
-        label: 'Original Surf',
-        character: 'Previous continuous flat-foam ocean swell kept for side-by-side comparison',
+        label: 'Harbor Lapping',
+        character: 'Sheltered pier & cove water slapping pilings with lively Minnaert bubbles, no roar',
+      },
+      d: {
+        label: 'Rocky Surge',
+        character: 'Heavy hydraulic cliff slams, hollow stone rebound, and upward spray plumes',
+      },
+      e: {
+        label: 'Distant Swell',
+        character: 'Far-field air-absorbed horizon breath—slow, warm, zero crashes or bright hiss',
+      },
+      f: {
+        label: 'Open Sea',
+        character: 'Offshore vessel hull-passing wake, deep rolling port/starboard swell & waterline chop',
       },
     },
   },
@@ -44,6 +63,7 @@ export const LAYER_DESCRIPTORS: Record<SoundLayerId, LayerDescriptor> = {
     moderateLabel: 'Steady Shower',
     stormyLabel: 'Squall Downpour',
     stormWeight: 0.9,
+    variantOrder: ['a', 'b', 'c'],
     variants: {
       a: {
         label: 'Open Shower',
@@ -67,6 +87,7 @@ export const LAYER_DESCRIPTORS: Record<SoundLayerId, LayerDescriptor> = {
     moderateLabel: 'Active Puddles',
     stormyLabel: 'Flooded Pools',
     stormWeight: 0.55,
+    variantOrder: ['a', 'b', 'c'],
     variants: {
       a: {
         label: 'Tide Pool',
@@ -90,6 +111,7 @@ export const LAYER_DESCRIPTORS: Record<SoundLayerId, LayerDescriptor> = {
     moderateLabel: 'Brisk Gusts',
     stormyLabel: 'Headland Gale',
     stormWeight: 0.95,
+    variantOrder: ['a', 'b', 'c'],
     variants: {
       a: {
         label: 'Open Breeze',
@@ -113,6 +135,7 @@ export const LAYER_DESCRIPTORS: Record<SoundLayerId, LayerDescriptor> = {
     moderateLabel: 'Rolling Cell',
     stormyLabel: 'Close Storm',
     stormWeight: 1.1,
+    variantOrder: ['a', 'b', 'c'],
     variants: {
       a: {
         label: 'Storm Cell',
@@ -136,6 +159,7 @@ export const LAYER_DESCRIPTORS: Record<SoundLayerId, LayerDescriptor> = {
     moderateLabel: 'Open Flock',
     stormyLabel: 'Wind-Swept',
     stormWeight: -0.25,
+    variantOrder: ['a', 'b', 'c'],
     variants: {
       a: {
         label: 'Herring Gulls',
@@ -159,6 +183,7 @@ export const LAYER_DESCRIPTORS: Record<SoundLayerId, LayerDescriptor> = {
     moderateLabel: 'Rolling Pebbles',
     stormyLabel: 'Heavy Cobbles',
     stormWeight: 0.5,
+    variantOrder: ['a', 'b', 'c'],
     variants: {
       a: {
         label: 'Shingle Wash',
@@ -182,6 +207,7 @@ export const LAYER_DESCRIPTORS: Record<SoundLayerId, LayerDescriptor> = {
     moderateLabel: 'Harbor Mist',
     stormyLabel: 'Storm Warning',
     stormWeight: 0.35,
+    variantOrder: ['a', 'b', 'c'],
     variants: {
       a: {
         label: 'Type F2T',
@@ -205,6 +231,7 @@ export const LAYER_DESCRIPTORS: Record<SoundLayerId, LayerDescriptor> = {
     moderateLabel: 'Swelling Toll',
     stormyLabel: 'Storm Clatter',
     stormWeight: 0.3,
+    variantOrder: ['a', 'b', 'c'],
     variants: {
       a: {
         label: 'Bronze Buoy',
@@ -248,33 +275,33 @@ export const BUILT_IN_PRESETS: CoastalPreset[] = [
   {
     id: 'midnight-sleep',
     name: 'Midnight Tide Sleep',
-    description: 'Warm low-frequency surf, muffled deck rain, hollow puddles, and distant horizon warmth.',
+    description: 'Far-field distant ocean breath, warm muffled deck rain, hollow puddles, and soft horizon warmth.',
     isBuiltIn: true,
     createdAt: 2,
     drift: {enabled: true, speed: 'gentle'},
     layers: {
-      waves: {enabled: true, level: 70, intensity: 28, variant: 'b'},
-      rain: {enabled: true, level: 44, intensity: 24, variant: 'c'},
-      puddles: {enabled: true, level: 38, intensity: 22, variant: 'b'},
+      waves: {enabled: true, level: 70, intensity: 26, variant: 'e'},
+      rain: {enabled: true, level: 42, intensity: 24, variant: 'c'},
+      puddles: {enabled: true, level: 36, intensity: 22, variant: 'b'},
       wind: {enabled: false, level: 28, intensity: 20, variant: 'c'},
-      thunder: {enabled: true, level: 36, intensity: 18, variant: 'c'},
+      thunder: {enabled: true, level: 34, intensity: 18, variant: 'c'},
       birds: {enabled: false, level: 16, intensity: 15, variant: 'c'},
       gravel: {enabled: false, level: 28, intensity: 20, variant: 'b'},
-      foghorn: {enabled: true, level: 26, intensity: 16, variant: 'c'},
+      foghorn: {enabled: true, level: 24, intensity: 16, variant: 'c'},
       bells: {enabled: false, level: 26, intensity: 18, variant: 'c'},
     },
   },
   {
     id: 'boathouse-deck',
     name: 'Boathouse Rain Deck',
-    description: 'Sheltered timber rain impacts, heavy eaves drips, soft dock swell, and a lone channel bell.',
+    description: 'Sheltered water lapping against dock pilings beneath timber rain, eaves drips, and a lone channel bell.',
     isBuiltIn: true,
     createdAt: 3,
     drift: {enabled: true, speed: 'gentle'},
     layers: {
-      waves: {enabled: true, level: 48, intensity: 26, variant: 'b'},
-      rain: {enabled: true, level: 68, intensity: 48, variant: 'c'},
-      puddles: {enabled: true, level: 56, intensity: 46, variant: 'c'},
+      waves: {enabled: true, level: 54, intensity: 28, variant: 'c'},
+      rain: {enabled: true, level: 66, intensity: 46, variant: 'c'},
+      puddles: {enabled: true, level: 54, intensity: 44, variant: 'c'},
       wind: {enabled: false, level: 30, intensity: 24, variant: 'c'},
       thunder: {enabled: false, level: 26, intensity: 20, variant: 'c'},
       birds: {enabled: false, level: 20, intensity: 18, variant: 'c'},
@@ -286,7 +313,7 @@ export const BUILT_IN_PRESETS: CoastalPreset[] = [
   {
     id: 'shingle-drizzle',
     name: 'Shingle Cove Drizzle',
-    description: 'Wet coastal pebbles rolling in surf backwash beneath a steady shower and tide pools.',
+    description: 'Wet coastal pebbles rolling in plunging surf backwash beneath an open shower and tide pools.',
     isBuiltIn: true,
     createdAt: 4,
     drift: {enabled: true, speed: 'natural'},
@@ -303,11 +330,30 @@ export const BUILT_IN_PRESETS: CoastalPreset[] = [
     },
   },
   {
+    id: 'harbor-fog',
+    name: 'Harbor Fog at Dusk',
+    description: 'Calm harbor water lapping the seawall in cool channel mist with diaphone foghorn and bronze buoy.',
+    isBuiltIn: true,
+    createdAt: 5,
+    drift: {enabled: true, speed: 'gentle'},
+    layers: {
+      waves: {enabled: true, level: 58, intensity: 32, variant: 'c'},
+      rain: {enabled: true, level: 32, intensity: 22, variant: 'b'},
+      puddles: {enabled: false, level: 34, intensity: 24, variant: 'a'},
+      wind: {enabled: true, level: 44, intensity: 34, variant: 'c'},
+      thunder: {enabled: false, level: 22, intensity: 18, variant: 'c'},
+      birds: {enabled: false, level: 26, intensity: 18, variant: 'c'},
+      gravel: {enabled: false, level: 32, intensity: 24, variant: 'a'},
+      foghorn: {enabled: true, level: 58, intensity: 44, variant: 'a'},
+      bells: {enabled: true, level: 46, intensity: 38, variant: 'a'},
+    },
+  },
+  {
     id: 'gull-pier',
     name: 'Sunlit Gull Pier',
     description: 'Bright open-air seaside jetty with lively gull calls, rigging breeze, and rocking bronze buoy.',
     isBuiltIn: true,
-    createdAt: 5,
+    createdAt: 6,
     drift: {enabled: true, speed: 'natural'},
     layers: {
       waves: {enabled: true, level: 66, intensity: 42, variant: 'a'},
@@ -322,33 +368,33 @@ export const BUILT_IN_PRESETS: CoastalPreset[] = [
     },
   },
   {
-    id: 'harbor-fog',
-    name: 'Harbor Fog at Dusk',
-    description: 'Hushed channel mist with a two-tone lighthouse diaphone, bronze buoy bell, and cool draft.',
+    id: 'offshore-watch',
+    name: 'Offshore Night Watch',
+    description: 'Underway at sea—steady hull-passing wake, rigging wind, timber deck shower, and distant ship horn.',
     isBuiltIn: true,
-    createdAt: 6,
-    drift: {enabled: true, speed: 'gentle'},
+    createdAt: 7,
+    drift: {enabled: true, speed: 'natural'},
     layers: {
-      waves: {enabled: true, level: 60, intensity: 30, variant: 'b'},
-      rain: {enabled: true, level: 34, intensity: 22, variant: 'b'},
-      puddles: {enabled: false, level: 34, intensity: 24, variant: 'a'},
-      wind: {enabled: true, level: 44, intensity: 34, variant: 'c'},
-      thunder: {enabled: false, level: 22, intensity: 18, variant: 'c'},
-      birds: {enabled: false, level: 26, intensity: 18, variant: 'c'},
-      gravel: {enabled: false, level: 32, intensity: 24, variant: 'a'},
-      foghorn: {enabled: true, level: 58, intensity: 44, variant: 'a'},
-      bells: {enabled: true, level: 46, intensity: 38, variant: 'a'},
+      waves: {enabled: true, level: 74, intensity: 48, variant: 'f'},
+      rain: {enabled: true, level: 40, intensity: 34, variant: 'c'},
+      puddles: {enabled: false, level: 30, intensity: 24, variant: 'a'},
+      wind: {enabled: true, level: 54, intensity: 46, variant: 'a'},
+      thunder: {enabled: false, level: 28, intensity: 22, variant: 'c'},
+      birds: {enabled: false, level: 20, intensity: 20, variant: 'c'},
+      gravel: {enabled: false, level: 24, intensity: 20, variant: 'a'},
+      foghorn: {enabled: true, level: 42, intensity: 36, variant: 'b'},
+      bells: {enabled: false, level: 28, intensity: 24, variant: 'b'},
     },
   },
   {
     id: 'cliffside-gale',
     name: 'Cliffside Gale',
-    description: 'Exposed rocky headland lashed by howling cliff drafts, plunging breakers, cobbles, and gong buoy.',
+    description: 'Exposed rocky headland lashed by heavy cliff surges, spray plumes, howling gusts, cobbles, and gong buoy.',
     isBuiltIn: true,
-    createdAt: 7,
+    createdAt: 8,
     drift: {enabled: true, speed: 'dramatic'},
     layers: {
-      waves: {enabled: true, level: 86, intensity: 88, variant: 'a'},
+      waves: {enabled: true, level: 86, intensity: 88, variant: 'd'},
       rain: {enabled: false, level: 48, intensity: 68, variant: 'a'},
       puddles: {enabled: false, level: 38, intensity: 60, variant: 'a'},
       wind: {enabled: true, level: 82, intensity: 90, variant: 'c'},
@@ -364,7 +410,7 @@ export const BUILT_IN_PRESETS: CoastalPreset[] = [
     name: 'North Atlantic Squall',
     description: 'Full coastal thunderstorm with driving downpour, sharp lightning cracks, gale gusts, and breakers.',
     isBuiltIn: true,
-    createdAt: 8,
+    createdAt: 9,
     drift: {enabled: true, speed: 'natural'},
     layers: {
       waves: {enabled: true, level: 84, intensity: 84, variant: 'a'},
@@ -385,8 +431,11 @@ function clampPct(value: unknown, fallback: number): number {
   return Math.max(0, Math.min(100, value));
 }
 
-function isLayerVariant(value: unknown): value is 'a' | 'b' | 'c' {
-  return value === 'a' || value === 'b' || value === 'c';
+function isLayerVariantFor(id: SoundLayerId, value: unknown): value is LayerVariant {
+  return (
+    typeof value === 'string' &&
+    LAYER_DESCRIPTORS[id].variantOrder.includes(value as LayerVariant)
+  );
 }
 
 export function cloneMix(mix: Partial<LayerMixMap> | null | undefined): LayerMixMap {
@@ -400,7 +449,7 @@ export function cloneMix(mix: Partial<LayerMixMap> | null | undefined): LayerMix
       enabled: typeof src.enabled === 'boolean' ? src.enabled : fallback.enabled,
       level: clampPct(src.level, fallback.level),
       intensity: clampPct(src.intensity, fallback.intensity),
-      variant: isLayerVariant(src.variant) ? src.variant : hasRawObj ? 'a' : fallback.variant,
+      variant: isLayerVariantFor(id, src.variant) ? src.variant : hasRawObj ? 'a' : fallback.variant,
     };
   };
   return {

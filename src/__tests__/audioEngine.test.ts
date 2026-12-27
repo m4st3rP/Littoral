@@ -446,4 +446,37 @@ describe('CoastalAudioEngine lifecycle and DSP control invariants', () => {
 
     engine.dispose();
   });
+
+  it('cycles smoothly across all 6 Ocean Waves variants (a-f) with variant-specific physics', async () => {
+    const mix = cloneMix(BUILT_IN_PRESETS[0].layers);
+    mix.waves.enabled = true;
+    mix.waves.level = 75;
+    mix.waves.intensity = 60;
+
+    const engine = new CoastalAudioEngine(mix);
+    await engine.start();
+
+    const ctx = createdContexts[0];
+    const liquid = createdWorklets.find((w) => w.name === 'littoral-liquid-processor')!;
+
+    for (const variant of ['a', 'b', 'c', 'd', 'e', 'f'] as const) {
+      const next = cloneMix(mix);
+      next.waves.variant = variant;
+      engine.setMix(next, 0.12);
+      for (let i = 0; i < 8; i++) {
+        ctx.currentTime += 0.45;
+        schedulerCallback?.();
+      }
+      if (variant === 'e') {
+        // Distant Swell suppresses close foam and bubble plumes
+        expect(liquid.parameters.get('foamEnabled')!.value).toBe(0);
+        expect(liquid.parameters.get('waveBubbleRate')!.value).toBe(0);
+      } else {
+        expect(liquid.parameters.get('foamEnabled')!.value).toBe(1);
+      }
+    }
+
+    expect(unknownWorkletParamLookups).toEqual([]);
+    engine.dispose();
+  });
 });

@@ -61,10 +61,12 @@ describe('soundscape presets and storm index', () => {
 
   it('clones partial mixes and fills missing layers with safe defaults', () => {
     const cloned = cloneMix({
-      waves: {enabled: true, level: 90, intensity: 70, variant: 'b'},
+      waves: {enabled: true, level: 90, intensity: 70, variant: 'f'},
+      rain: {enabled: true, level: 50, intensity: 40, variant: 'd'},
     });
     expect(cloned.waves.level).toBe(90);
-    expect(cloned.waves.variant).toBe('b');
+    expect(cloned.waves.variant).toBe('f');
+    expect(cloned.rain.variant).toBe('a');
     expect(cloned.puddles).toEqual({enabled: false, level: 48, intensity: 35, variant: 'a'});
     expect(cloned.bells).toEqual({enabled: false, level: 38, intensity: 30, variant: 'a'});
     expect(Object.keys(cloned)).toHaveLength(LAYER_ORDER.length);
