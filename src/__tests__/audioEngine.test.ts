@@ -95,6 +95,10 @@ class MockWaveShaperNode extends MockAudioNode {
   oversample = 'none';
 }
 
+class MockDelayNode extends MockAudioNode {
+  delayTime = new MockAudioParam();
+}
+
 class MockAudioBuffer {
   public duration: number;
   private channels: Float32Array[];
@@ -166,6 +170,7 @@ class MockAudioContext {
   public gains: MockGainNode[] = [];
   public sources: MockBufferSourceNode[] = [];
   public oscillators: MockOscillatorNode[] = [];
+  public waveShapers: MockWaveShaperNode[] = [];
   public audioWorklet = {
     addModule: vi.fn(async () => {
       if (suspendResumeGate) {
@@ -212,7 +217,12 @@ class MockAudioContext {
     return new MockConvolverNode();
   }
   createWaveShaper() {
-    return new MockWaveShaperNode();
+    const ws = new MockWaveShaperNode();
+    this.waveShapers.push(ws);
+    return ws;
+  }
+  createDelay() {
+    return new MockDelayNode();
   }
   createOscillator() {
     const o = new MockOscillatorNode();
@@ -386,5 +396,40 @@ describe('CoastalAudioEngine lifecycle and DSP control invariants', () => {
     expect(started).toBe(false);
     expect(engine.getIsRunning()).toBe(false);
     expect(createdContexts[0].suspend).toHaveBeenCalled();
+  });
+
+  it('auditions thunder (with half-wave rectified rumbler), close gulls (driving gullPresenceDuck), and foghorn cleanly', async () => {
+    const mix = cloneMix(BUILT_IN_PRESETS[0].layers);
+    mix.thunder.enabled = true;
+    mix.thunder.level = 70;
+    mix.birds.enabled = true;
+    mix.birds.level = 70;
+    mix.birds.variant = 'a';
+    mix.foghorn.enabled = true;
+    mix.foghorn.level = 70;
+
+    const engine = new CoastalAudioEngine(mix);
+    await engine.start();
+
+    const ctx = createdContexts[0];
+    const actors = createdWorklets.find((w) => w.name === 'littoral-actors-processor')!;
+
+    // Audition thunder -> uses half-wave rectifier WaveShaperNode
+    const shapersBefore = ctx.waveShapers.length;
+    engine.auditionLayer('thunder');
+    expect(ctx.waveShapers.length).toBeGreaterThan(shapersBefore);
+    expect(engine.telemetry.lightningFlash).toBeGreaterThan(0);
+
+    // Audition close gulls -> schedules phrases and triggers gullPresenceDuck on next tick
+    engine.auditionLayer('birds');
+    ctx.currentTime += 0.1;
+    schedulerCallback?.();
+    expect(actors.parameters.get('gullPresenceDuck')!.value).toBeCloseTo(0.78, 2);
+
+    // Audition foghorn -> succeeds with delay/shaper nodes and queues bell strikes
+    engine.auditionLayer('foghorn');
+    expect(unknownWorkletParamLookups).toEqual([]);
+
+    engine.dispose();
   });
 });

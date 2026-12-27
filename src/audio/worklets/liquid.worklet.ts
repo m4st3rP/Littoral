@@ -20,7 +20,7 @@ export class LittoralLiquidProcessor extends AudioWorkletProcessor {
   private seedR = 0x85ebca6b;
   private seedE = 0xc2b2ae35;
 
-  private readonly foamLpAlpha = onePoleAlpha(2700, sampleRate);
+  private readonly foamLpAlpha = onePoleAlpha(10500, sampleRate);
   private readonly pkSrScale = 44100 / Math.max(8000, sampleRate);
   private readonly pkP0 = Math.pow(0.99886, this.pkSrScale);
   private readonly pkP1 = Math.pow(0.99332, this.pkSrScale);
@@ -213,13 +213,14 @@ export class LittoralLiquidProcessor extends AudioWorkletProcessor {
     this.rainPoolCleared = false;
 
     const gamma = 5.4 - rainIntensity * 1.65 - windSuppress * 0.8;
-    const rMin = 0.00042 + windSuppress * 0.00045;
+    // Allow calm drizzle to reach ~0.21 mm (~14.3 kHz Type I shimmer), suppressed cleanly by wind
+    const rMin = 0.00021 + rainIntensity * 0.00016 + windSuppress * 0.00048;
     const rMax = 0.0032 + rainIntensity * 0.003;
     const p = 1.0 - gamma;
     const u = this.randE();
     const r = Math.pow(Math.pow(rMin, p) + u * (Math.pow(rMax, p) - Math.pow(rMin, p)), 1 / p);
 
-    const f0 = Math.min(sampleRate * 0.36, 3.0 / r);
+    const f0 = Math.min(sampleRate * 0.42, 3.0 / r);
     const d = 0.13 / r + 0.0072 * Math.pow(r, -1.5);
     const depth = Math.pow(this.randE(), 4.2);
     const amp = (0.03 + 0.28 * depth) * Math.min(1.1, Math.pow(r * 1000, 0.42));
@@ -237,7 +238,10 @@ export class LittoralLiquidProcessor extends AudioWorkletProcessor {
     this.rGainL[idx] = Math.cos(theta);
     this.rGainR[idx] = Math.sin(theta);
 
-    const fClick = 1600 + this.randE() * (6800 - windSuppress * 2000);
+    const fClick = Math.min(
+      sampleRate * 0.42,
+      1600 + this.randE() * (11400 - windSuppress * 4200),
+    );
     const betaClick = fClick * 2.0;
     this.rClickPhase[idx] = 0;
     this.rClickOmega[idx] = 6.2831853 * fClick * dt;
@@ -450,11 +454,12 @@ export class LittoralLiquidProcessor extends AudioWorkletProcessor {
       if (rainTarget > this.rainGate) this.rainGate = Math.min(1, this.rainGate + gateRate);
       else if (rainTarget < this.rainGate) this.rainGate = Math.max(0, this.rainGate - gateRate);
 
-      // Output 0: Smooth high-density Velvet Sea-Foam (sleeps when waves muted)
+      // Output 0: Low-density Velvet Sea-Foam effervescence (300-900 pps, sleeps when waves muted)
       if (this.foamGate > 0.0005) {
         let rawFL = 0;
         if (this.foamCountL === this.foamImpulseL) {
-          rawFL = this.foamSignL * (0.24 + 0.14 * this.randL());
+          const rAmp = this.randL();
+          rawFL = this.foamSignL * (0.16 + 0.36 * rAmp * rAmp);
         }
         this.foamCountL++;
         if (this.foamCountL >= foamTd) {
@@ -466,7 +471,8 @@ export class LittoralLiquidProcessor extends AudioWorkletProcessor {
 
         let rawFR = 0;
         if (this.foamCountR === this.foamImpulseR) {
-          rawFR = this.foamSignR * (0.24 + 0.14 * this.randR());
+          const rAmp = this.randR();
+          rawFR = this.foamSignR * (0.16 + 0.36 * rAmp * rAmp);
         }
         this.foamCountR++;
         if (this.foamCountR >= foamTd) {

@@ -190,6 +190,8 @@ export class LittoralActorsProcessor extends AudioWorkletProcessor {
   private soundLevelR = 0;
   private phismL = this.makeSvf();
   private phismR = this.makeSvf();
+  private percL = this.makeSvf();
+  private percR = this.makeSvf();
   private gravExpLpL = this.makeSvf();
   private gravExpLpR = this.makeSvf();
   private gravHpL = this.makeSvf();
@@ -197,6 +199,9 @@ export class LittoralActorsProcessor extends AudioWorkletProcessor {
   private readonly gSizes = [0.24, 0.48, 0.85];
   private gVel = 0;
   private gActiveGain = 0;
+  private gModDepthScale = 1.0;
+  private gStoneTriggersActive = true;
+  private gPercolationGain = 0;
   private lastGravVar = -1;
   private lastGravI = -1;
 
@@ -253,7 +258,8 @@ export class LittoralActorsProcessor extends AudioWorkletProcessor {
   private readonly jwDir = new Float32Array([0.1, -0.35, 0.22, 0.68, -0.52, 0.91, -0.84, 0.45]);
   private readonly jwPh = new Float32Array([0.4, 1.9, 3.1, 4.8, 0.9, 2.6, 5.2, 1.3]);
 
-  // Bird voices
+  // Bird voices (4-voice polyphony prevents voice-stealing during Weibull-Hawkes flock replies)
+  private readonly birdPoolSize = 4;
   private readonly birdVoices: BirdVoice[] = [];
 
   constructor() {
@@ -474,6 +480,8 @@ export class LittoralActorsProcessor extends AudioWorkletProcessor {
   private initGravel(): void {
     this.tuneSvf(this.phismL, 4800, 3.2);
     this.tuneSvf(this.phismR, 5600, 3.4);
+    this.tuneSvf(this.percL, 4600, 1.15);
+    this.tuneSvf(this.percR, 6100, 1.15);
     this.tuneSvf(this.gravHpL, 205, 0.707);
     this.tuneSvf(this.gravHpR, 205, 0.707);
     this.tuneSvf(this.gravExpLpL, 2600, 0.65);
@@ -493,18 +501,34 @@ export class LittoralActorsProcessor extends AudioWorkletProcessor {
     let phaseGain = 0;
     let expFc = 1400;
     if (swashPhase < 0.2) {
+      // Phase 1: Breaking Bore (muffled beneath bore impact)
       phaseGain = (variant === 2 ? 0.38 : 0.18) * absV;
       expFc = 1250;
+      this.gModDepthScale = 0.35;
+      this.gStoneTriggersActive = true;
+      this.gPercolationGain = 0;
     } else if (swashPhase < 0.45) {
+      // Phase 2: Submerged Uprush (low Conan modulation depth under advancing foam)
       phaseGain = 0.42 * absV;
       expFc = 1550 + (1 - swashDepth) * 1100;
+      this.gModDepthScale = 0.32;
+      this.gStoneTriggersActive = true;
+      this.gPercolationGain = 0;
     } else if (swashPhase < 0.55) {
-      phaseGain = 0.04;
-      expFc = 2200;
+      // Phase 3: Runup Apex (stone triggers drop to zero; subtle porous-bed percolation trickle)
+      phaseGain = 0.05;
+      expFc = 8200;
+      this.gModDepthScale = 0.2;
+      this.gStoneTriggersActive = false;
+      this.gPercolationGain = 0.13 * (0.45 + intensity * 0.55);
     } else {
+      // Phase 4: Exposed Backwash Drag (peak shingle prominence; exposure LPF opens inversely with depth)
       phaseGain = Math.min(1.15, (0.35 + absV * 0.88) * (1.0 - swashDepth * 0.45));
-      const maxFc = variant === 2 ? 2600 : variant === 1 ? 4800 : 6200;
-      expFc = 1750 + (1.0 - swashDepth) * (maxFc - 1750);
+      const maxFc = variant === 2 ? 3400 : variant === 1 ? 6800 : 8800;
+      expFc = 2200 + (1.0 - swashDepth) * (maxFc - 2200);
+      this.gModDepthScale = 1.0;
+      this.gStoneTriggersActive = true;
+      this.gPercolationGain = 0;
     }
 
     this.gActiveGain = phaseGain * (0.42 + intensity * 0.72);
@@ -702,7 +726,7 @@ export class LittoralActorsProcessor extends AudioWorkletProcessor {
   }
 
   private initBirds(): void {
-    for (let v = 0; v < 2; v++) {
+    for (let v = 0; v < this.birdPoolSize; v++) {
       this.birdVoices.push({
         active: false,
         draining: false,
@@ -749,10 +773,20 @@ export class LittoralActorsProcessor extends AudioWorkletProcessor {
 
   private triggerBirdCall(cfg: BirdCallMessage): void {
     let v = this.birdVoices[0];
-    if (this.birdVoices[0].active && !this.birdVoices[1].active) {
-      v = this.birdVoices[1];
-    } else if (this.birdVoices[0].active && this.birdVoices[1].active) {
-      v = this.birdVoices[0].t > this.birdVoices[1].t ? this.birdVoices[0] : this.birdVoices[1];
+    let foundIdle = false;
+    for (let i = 0; i < this.birdPoolSize; i++) {
+      if (!this.birdVoices[i].active) {
+        v = this.birdVoices[i];
+        foundIdle = true;
+        break;
+      }
+    }
+    if (!foundIdle) {
+      let oldest = this.birdVoices[0];
+      for (let i = 1; i < this.birdPoolSize; i++) {
+        if (this.birdVoices[i].t > oldest.t) oldest = this.birdVoices[i];
+      }
+      v = oldest;
     }
 
     v.active = true;
@@ -1055,6 +1089,7 @@ export class LittoralActorsProcessor extends AudioWorkletProcessor {
     const windI = parameters.windIntensity[0];
     const windVar = Math.round(parameters.windVariant[0]);
     const windDuck = parameters.windDuck[0];
+    const gullPresenceDuck = parameters.gullPresenceDuck[0];
 
     const gravTarget = parameters.gravelEnabled[0] > 0.5 ? 1 : 0;
     const gravI = parameters.gravelIntensity[0];
@@ -1113,7 +1148,7 @@ export class LittoralActorsProcessor extends AudioWorkletProcessor {
     this.birdGate = birdGateEnd;
 
     if (birdGateStart > 0.0005 || birdGateEnd > 0.0005) {
-      for (let v = 0; v < 2; v++) {
+      for (let v = 0; v < this.birdPoolSize; v++) {
         const bv = this.birdVoices[v];
         if (!bv.active) continue;
         this.renderBirdVoiceBlock(bv, n, dt, sL, sR, birdGateStart, birdGateStep);
@@ -1125,7 +1160,7 @@ export class LittoralActorsProcessor extends AudioWorkletProcessor {
         for (let i = 0; i < n; i++) sR[i] = Math.tanh(sR[i]);
       }
     } else if (birdsTarget < 0.5) {
-      for (let v = 0; v < 2; v++) {
+      for (let v = 0; v < this.birdPoolSize; v++) {
         const bv = this.birdVoices[v];
         if (bv.active) {
           bv.active = false;
@@ -1209,11 +1244,13 @@ export class LittoralActorsProcessor extends AudioWorkletProcessor {
         let folR = 0;
         if (this.wGrassGain > 0.0005 || this.wLeafGain > 0.0005) {
           folL =
-            this.stepSvfBP(this.grassL, nL) * this.wGrassGain +
-            this.stepSvfBP(this.leafL, nL) * this.wLeafGain;
+            (this.stepSvfBP(this.grassL, nL) * this.wGrassGain +
+              this.stepSvfBP(this.leafL, nL) * this.wLeafGain) *
+            gullPresenceDuck;
           folR =
-            this.stepSvfBP(this.grassR, nR) * this.wGrassGain +
-            this.stepSvfBP(this.leafR, nR) * this.wLeafGain;
+            (this.stepSvfBP(this.grassR, nR) * this.wGrassGain +
+              this.stepSvfBP(this.leafR, nR) * this.wLeafGain) *
+            gullPresenceDuck;
         }
 
         let tblL = 0;
@@ -1233,41 +1270,45 @@ export class LittoralActorsProcessor extends AudioWorkletProcessor {
       }
 
       // Output 1: Swash-Locked Shoreline Gravel
-      if (gravActive && this.gActiveGain > 0.002) {
+      if (gravActive && (this.gActiveGain > 0.002 || this.gPercolationGain > 0.002)) {
         let sumGL = 0;
         let sumGR = 0;
-        const mDepth = gravVar === 1 ? 0.38 : gravVar === 2 ? 0.34 : 0.28;
+        const mDepth = (gravVar === 1 ? 0.38 : gravVar === 2 ? 0.34 : 0.28) * this.gModDepthScale;
 
         for (let k = 0; k < this.conanCount; k++) {
-          this.cNext[k] -= dt;
-          if (this.cNext[k] <= 0) {
-            const wA = this.randn();
-            const cA = 0.56 * this.cAmpState[k] + wA + 0.29 * this.cAmpPrevW[k];
-            this.cAmpState[k] = Math.max(-2.5, Math.min(2.5, cA));
-            this.cAmpPrevW[k] = wA;
+          if (this.gStoneTriggersActive) {
+            this.cNext[k] -= dt;
+            if (this.cNext[k] <= 0) {
+              const wA = this.randn();
+              const cA = 0.56 * this.cAmpState[k] + wA + 0.29 * this.cAmpPrevW[k];
+              this.cAmpState[k] = Math.max(-2.5, Math.min(2.5, cA));
+              this.cAmpPrevW[k] = wA;
 
-            const wT = this.randn();
-            const cT = 0.52 * this.cDtState[k] + wT + 0.29 * this.cDtPrevW[k];
-            this.cDtState[k] = Math.max(-2.5, Math.min(2.5, cT));
-            this.cDtPrevW[k] = wT;
+              const wT = this.randn();
+              const cT = 0.52 * this.cDtState[k] + wT + 0.29 * this.cDtPrevW[k];
+              this.cDtState[k] = Math.max(-2.5, Math.min(2.5, cT));
+              this.cDtPrevW[k] = wT;
 
-            const S = this.gSizes[k];
-            const muDt = (0.014 + S * 0.048) / (0.28 + this.gVel * 1.15 + gravI * 0.65);
-            this.cNext[k] = Math.max(0.0025, muDt * (1.0 + 0.32 * this.cDtState[k]));
+              const S = this.gSizes[k];
+              const muDt = (0.014 + S * 0.048) / (0.28 + this.gVel * 1.15 + gravI * 0.65);
+              this.cNext[k] = Math.max(0.0025, muDt * (1.0 + 0.32 * this.cDtState[k]));
 
-            const pLen = Math.max(
-              4,
-              Math.min(
-                34,
-                Math.round((0.00012 + S * 0.00034) * sampleRate * Math.pow(0.25 + this.gVel, -0.2)),
-              ),
-            );
-            this.cPulseLen[k] = pLen;
-            this.cPulseRem[k] = pLen;
-            this.cPulseAmp[k] = Math.max(
-              0.08,
-              Math.min(1.4, (0.48 + 0.26 * this.cAmpState[k]) * (0.4 + this.gVel * 0.75)),
-            );
+              const pLen = Math.max(
+                4,
+                Math.min(
+                  34,
+                  Math.round(
+                    (0.00012 + S * 0.00034) * sampleRate * Math.pow(0.25 + this.gVel, -0.2),
+                  ),
+                ),
+              );
+              this.cPulseLen[k] = pLen;
+              this.cPulseRem[k] = pLen;
+              this.cPulseAmp[k] = Math.max(
+                0.08,
+                Math.min(1.4, (0.48 + 0.26 * this.cAmpState[k]) * (0.4 + this.gVel * 0.75)),
+              );
+            }
           }
 
           let force = 0;
@@ -1294,11 +1335,13 @@ export class LittoralActorsProcessor extends AudioWorkletProcessor {
           sumGR += stoneSig * this.cPanR[k];
         }
 
-        const saltProb = Math.min(0.12, this.shakeEnergy * (gravVar === 2 ? 0.04 : 0.14));
-        if (this.randL() < saltProb) {
+        const saltProb = this.gStoneTriggersActive
+          ? Math.min(0.12, this.shakeEnergy * (gravVar === 2 ? 0.04 : 0.14))
+          : 0;
+        if (saltProb > 0 && this.randL() < saltProb) {
           this.soundLevelL += this.shakeEnergy * (0.4 + 0.6 * this.randL());
         }
-        if (this.randR() < saltProb) {
+        if (saltProb > 0 && this.randR() < saltProb) {
           this.soundLevelR += this.shakeEnergy * (0.4 + 0.6 * this.randR());
         }
         this.soundLevelL *= this.soundLevelDecay;
@@ -1306,14 +1349,25 @@ export class LittoralActorsProcessor extends AudioWorkletProcessor {
         const phL = this.stepSvfBP(this.phismL, (this.randL() * 2.0 - 1.0) * this.soundLevelL) * 0.34;
         const phR = this.stepSvfBP(this.phismR, (this.randR() * 2.0 - 1.0) * this.soundLevelR) * 0.34;
 
+        let percOutL = 0;
+        let percOutR = 0;
+        if (this.gPercolationGain > 0.002) {
+          const trigL = this.randL() < 0.018 ? (this.randL() * 2.0 - 1.0) * 0.75 : 0;
+          const trigR = this.randR() < 0.018 ? (this.randR() * 2.0 - 1.0) * 0.75 : 0;
+          percOutL = this.stepSvfBP(this.percL, trigL) * this.gPercolationGain;
+          percOutR = this.stepSvfBP(this.percR, trigR) * this.gPercolationGain;
+        }
+
         const outGL =
           this.stepSvfHP(this.gravHpL, this.stepSvfLP(this.gravExpLpL, sumGL + phL)) *
-          this.gActiveGain *
-          1.15;
+            this.gActiveGain *
+            1.15 +
+          percOutL;
         const outGR =
           this.stepSvfHP(this.gravHpR, this.stepSvfLP(this.gravExpLpR, sumGR + phR)) *
-          this.gActiveGain *
-          1.15;
+            this.gActiveGain *
+            1.15 +
+          percOutR;
         if (gL) gL[i] = Math.tanh(outGL) * this.gravGate;
         if (gR) gR[i] = Math.tanh(outGR) * this.gravGate;
       } else {

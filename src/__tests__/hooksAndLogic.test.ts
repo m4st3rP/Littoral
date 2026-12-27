@@ -9,34 +9,63 @@ import {
   computeMasterIntensityPct,
   LAYER_ORDER,
 } from '../data/presets';
-import {computeDriftOffsets, DRIFT_RAMP_SEC, getDriftSpeedParams} from '../hooks/useWeatherDrift';
+import {
+  createOuDriftState,
+  DRIFT_RAMP_SEC,
+  getDriftSpeedParams,
+  scaleOuDriftOffsets,
+  stepOuDriftState,
+} from '../hooks/useWeatherDrift';
 import {configureAndroid} from '../../scripts/configure-android.mjs';
 
-describe('weather drift continuous modulation helpers', () => {
-  it('starts strictly at zero offset on enable (no sudden initial jump) and ramps smoothly', () => {
+function makeSeededRng(seed = 123456789): () => number {
+  let s = seed >>> 0;
+  return () => {
+    s = (Math.imul(1664525, s) + 1013904223) >>> 0;
+    return s / 4294967296;
+  };
+}
+
+describe('weather drift Ornstein-Uhlenbeck stochastic modulation helpers', () => {
+  it('starts strictly at zero offset on enable (no sudden initial jump), ramps smoothly, and stays bounded over long sessions', () => {
     const speed = getDriftSpeedParams('natural');
-    const atZero = computeDriftOffsets(0, speed.amplitude, 0);
+    const rng = makeSeededRng(42);
+    let state = createOuDriftState();
+
+    const atZero = scaleOuDriftOffsets(state, speed.amplitude, 0);
     for (const id of LAYER_ORDER) {
       expect(Math.abs(atZero[id])).toBe(0);
     }
 
+    // Advance 10 seconds with half smoothstep ramp
+    for (let s = 0; s < 10; s++) {
+      state = stepOuDriftState(state, 1, speed, rng);
+    }
     const halfT = 10 / DRIFT_RAMP_SEC;
     const halfEnv = halfT * halfT * (3 - 2 * halfT);
-    const atTenSec = computeDriftOffsets(10 * speed.rate, speed.amplitude, halfEnv);
-    const atFullRamp = computeDriftOffsets(30 * speed.rate, speed.amplitude, 1);
-
+    const atTenSec = scaleOuDriftOffsets(state, speed.amplitude, halfEnv);
     const magTen = LAYER_ORDER.reduce((sum, id) => sum + Math.abs(atTenSec[id]), 0);
-    const magFull = LAYER_ORDER.reduce((sum, id) => sum + Math.abs(atFullRamp[id]), 0);
     expect(magTen).toBeGreaterThan(0);
-    expect(magFull).toBeGreaterThan(0);
 
-    // Every offset remains bounded within amplitude
-    for (const id of LAYER_ORDER) {
-      expect(Math.abs(atFullRamp[id])).toBeLessThanOrEqual(speed.amplitude);
+    // Simulate a full 1-hour session (3600 s) and verify strict amplitude bounds & organic evolution
+    let maxObserved = 0;
+    const snapshots: number[] = [];
+    for (let s = 0; s < 3600; s++) {
+      state = stepOuDriftState(state, 1, speed, rng);
+      const offsets = scaleOuDriftOffsets(state, speed.amplitude, 1);
+      for (const id of LAYER_ORDER) {
+        expect(Number.isFinite(offsets[id])).toBe(true);
+        expect(Math.abs(offsets[id])).toBeLessThanOrEqual(speed.amplitude);
+        maxObserved = Math.max(maxObserved, Math.abs(offsets[id]));
+      }
+      if (s % 600 === 0) snapshots.push(offsets.wind);
     }
+    expect(maxObserved).toBeGreaterThan(speed.amplitude * 0.15);
+    // Snapshots across an hour should not collapse to a constant value
+    expect(new Set(snapshots.map((v) => v.toFixed(4))).size).toBeGreaterThan(3);
   });
 
-  it('orders gentle < natural < dramatic drift rates and amplitudes monotonically', () => {
+  it('orders gentle < natural < dramatic drift rates, amplitudes, diffusion, and inverse correlation times monotonically', () => {
     const gentle = getDriftSpeedParams('gentle');
     const natural = getDriftSpeedParams('natural');
     const dramatic = getDriftSpeedParams('dramatic');
@@ -45,6 +74,10 @@ describe('weather drift continuous modulation helpers', () => {
     expect(natural.rate).toBeLessThan(dramatic.rate);
     expect(gentle.amplitude).toBeLessThan(natural.amplitude);
     expect(natural.amplitude).toBeLessThan(dramatic.amplitude);
+    expect(gentle.sigma).toBeLessThan(natural.sigma);
+    expect(natural.sigma).toBeLessThan(dramatic.sigma);
+    expect(gentle.tauSec).toBeGreaterThan(natural.tauSec);
+    expect(natural.tauSec).toBeGreaterThan(dramatic.tauSec);
   });
 });
 

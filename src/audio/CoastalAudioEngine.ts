@@ -23,7 +23,7 @@ import coastalActorsWorkletUrl from './worklets/coastalActors.worklet.ts?worker&
  * Features dual off-thread typed AudioWorklets:
  *  - 'littoral-liquid-processor': Velvet Noise foam, Hansen sparse grit rain, van den Doel Minnaert bubbles
  *  - 'littoral-actors-processor': Selfridge/Farnell/Corcos wind, Conan ARMA + PhISM swash-locked shingle,
- *    float32-safe 24-resonator bronze bell buoy with 4-tapper roll ODE, and dual-voice Mindlin RK4 gull syrinx
+ *    float32-safe 24-resonator bronze bell buoy with 4-tapper roll ODE, and quad-voice Mindlin RK4 gull syrinx
  * Plus 4-stage Fineberg-Walters-Reiss 3D tortuous thunder, Hirschberg/Gilbert bore-steepened foghorns,
  * ISO 9613-1 distance staging, Dark Velvet Noise reverb, and scene-level spectral/refractory choreography.
  */
@@ -61,6 +61,8 @@ export class CoastalAudioEngine {
 
   private rainNodes: {
     outGain: GainNode;
+    subHp: BiquadFilterNode;
+    presenceEq: BiquadFilterNode;
     sheetGain: GainNode;
     sheetHp: BiquadFilterNode;
     sheetIsoLp: BiquadFilterNode;
@@ -149,6 +151,9 @@ export class CoastalAudioEngine {
   private thunderDuckUntil = 0;
   private foghornActiveUntil = 0;
   private gullSilentUntil = 0;
+  private gullPresenceDuckUntil = 0;
+  private attentionTokens = 5.0;
+  private fogFadeDb = 0;
   private foghornGroupStep = 0;
   private visualGustOu = 0.25;
 
@@ -274,6 +279,9 @@ export class CoastalAudioEngine {
     this.nextFoghornAt = now + 6.5 + Math.random() * 8;
     this.nextBellAt = now + 2.5 + Math.random() * 4.5;
     this.foghornGroupStep = 0;
+    this.attentionTokens = 5.0;
+    this.gullPresenceDuckUntil = 0;
+    this.fogFadeDb = 0;
 
     this.applyAllParameters(0.32);
 
@@ -300,6 +308,7 @@ export class CoastalAudioEngine {
     this.thunderDuckUntil = 0;
     this.foghornActiveUntil = 0;
     this.gullSilentUntil = 0;
+    this.gullPresenceDuckUntil = 0;
     this.activeWaves = [];
 
     if (this.actorsWorklet) {
@@ -425,6 +434,9 @@ export class CoastalAudioEngine {
     this.thunderDuckUntil = 0;
     this.foghornActiveUntil = 0;
     this.gullSilentUntil = 0;
+    this.gullPresenceDuckUntil = 0;
+    this.attentionTokens = 5.0;
+    this.fogFadeDb = 0;
     this.activeWaves = [];
     this.steppedParamCache.clear();
     this.stopActiveSporadicNodes();
@@ -720,15 +732,15 @@ export class CoastalAudioEngine {
     // Layer 5: Phase-Lagged Swash & Smooth Velvet Foam Fizz
     const foamHp = ctx.createBiquadFilter();
     foamHp.type = 'highpass';
-    foamHp.frequency.value = 3200;
+    foamHp.frequency.value = 3700;
     foamHp.Q.value = 0.55;
     const foamShelf = ctx.createBiquadFilter();
     foamShelf.type = 'highshelf';
-    foamShelf.frequency.value = 6500;
-    foamShelf.gain.value = 0;
+    foamShelf.frequency.value = 6800;
+    foamShelf.gain.value = 1.5;
     const foamLp = ctx.createBiquadFilter();
     foamLp.type = 'lowpass';
-    foamLp.frequency.value = 8200;
+    foamLp.frequency.value = 11500;
     foamLp.Q.value = 0.5;
     const foamGain = ctx.createGain();
     foamGain.gain.value = 0.003;
@@ -802,6 +814,22 @@ export class CoastalAudioEngine {
     const outGain = ctx.createGain();
     outGain.gain.value = 0;
 
+    // Sub-bass high-pass clears <200 Hz (115 Hz on Wood Deck) so surf & thunder own the low end
+    const subHp = ctx.createBiquadFilter();
+    subHp.type = 'highpass';
+    subHp.frequency.value = 200;
+    subHp.Q.value = 0.707;
+
+    // Subtle 2.4 kHz presence pocket ducked during close gull calls
+    const presenceEq = ctx.createBiquadFilter();
+    presenceEq.type = 'peaking';
+    presenceEq.frequency.value = 2400;
+    presenceEq.Q.value = 0.9;
+    presenceEq.gain.value = 0;
+
+    subHp.connect(presenceEq);
+    presenceEq.connect(outGain);
+
     const sheetHp = ctx.createBiquadFilter();
     sheetHp.type = 'highpass';
     sheetHp.frequency.value = 2800;
@@ -821,7 +849,7 @@ export class CoastalAudioEngine {
     }
     sheetHp.connect(sheetIsoLp);
     sheetIsoLp.connect(sheetGain);
-    sheetGain.connect(outGain);
+    sheetGain.connect(subHp);
 
     const boilingHp = ctx.createBiquadFilter();
     boilingHp.type = 'highpass';
@@ -842,7 +870,7 @@ export class CoastalAudioEngine {
     }
     boilingHp.connect(boilingLp);
     boilingLp.connect(boilingGain);
-    boilingGain.connect(outGain);
+    boilingGain.connect(subHp);
 
     // Farnell Wood Modal Resonator Bank (Variant C: Wood Deck)
     const woodInput = ctx.createGain();
@@ -870,7 +898,7 @@ export class CoastalAudioEngine {
       bp.connect(mg);
       mg.connect(woodOutGain);
     }
-    woodOutGain.connect(outGain);
+    woodOutGain.connect(subHp);
 
     outGain.connect(this.masterHpf!);
     const rainRevSend = ctx.createGain();
@@ -880,6 +908,8 @@ export class CoastalAudioEngine {
 
     this.rainNodes = {
       outGain,
+      subHp,
+      presenceEq,
       sheetGain,
       sheetHp,
       sheetIsoLp,
@@ -903,7 +933,7 @@ export class CoastalAudioEngine {
 
     const bubbleLp = ctx.createBiquadFilter();
     bubbleLp.type = 'lowpass';
-    bubbleLp.frequency.value = 7200;
+    bubbleLp.frequency.value = 10500;
     bubbleLp.Q.value = 0.55;
 
     const bubbleGain = ctx.createGain();
@@ -1065,22 +1095,22 @@ export class CoastalAudioEngine {
         this.wavesNodes.crestFilter.type = 'lowpass';
         this.wavesNodes.crestFilter.Q.setTargetAtTime(0.45, now, tau);
         this.wavesNodes.crestNotch.gain.setTargetAtTime(-7.0, now, tau);
-        this.wavesNodes.foamHp.frequency.setTargetAtTime(3400, now, tau);
-        this.wavesNodes.foamShelf.gain.setTargetAtTime(-1.5, now, tau);
+        this.wavesNodes.foamHp.frequency.setTargetAtTime(3500, now, tau);
+        this.wavesNodes.foamShelf.gain.setTargetAtTime(-1.0, now, tau);
         this.wavesNodes.bubbleGain.gain.setTargetAtTime(0.04, now, tau);
       } else if (v === 'b') {
         this.wavesNodes.crestFilter.type = 'lowpass';
         this.wavesNodes.crestFilter.Q.setTargetAtTime(0.5, now, tau);
         this.wavesNodes.crestNotch.gain.setTargetAtTime(-6.0, now, tau);
-        this.wavesNodes.foamHp.frequency.setTargetAtTime(3000, now, tau);
-        this.wavesNodes.foamShelf.gain.setTargetAtTime(0, now, tau);
+        this.wavesNodes.foamHp.frequency.setTargetAtTime(3600, now, tau);
+        this.wavesNodes.foamShelf.gain.setTargetAtTime(1.5, now, tau);
         this.wavesNodes.bubbleGain.gain.setTargetAtTime(0.11 + wi * 0.07, now, tau);
       } else {
         this.wavesNodes.crestFilter.type = 'lowpass';
         this.wavesNodes.crestFilter.Q.setTargetAtTime(0.54, now, tau);
         this.wavesNodes.crestNotch.gain.setTargetAtTime(-5.5, now, tau);
-        this.wavesNodes.foamHp.frequency.setTargetAtTime(3200, now, tau);
-        this.wavesNodes.foamShelf.gain.setTargetAtTime(0.5, now, tau);
+        this.wavesNodes.foamHp.frequency.setTargetAtTime(3800, now, tau);
+        this.wavesNodes.foamShelf.gain.setTargetAtTime(2.0, now, tau);
         this.wavesNodes.bubbleGain.gain.setTargetAtTime(0.13 + wi * 0.09, now, tau);
       }
     }
@@ -1092,6 +1122,7 @@ export class CoastalAudioEngine {
       const v = r.variant || 'a';
       const rVarIdx = v === 'b' ? 1 : v === 'c' ? 2 : 0;
       this.rainNodes.outGain.gain.setTargetAtTime(toGain(r.enabled, r.level, 0.72), now, tau);
+      this.rainNodes.subHp.frequency.setTargetAtTime(v === 'c' ? 115 : 200, now, tau);
       this.setLiquidParamStepped('rainEnabled', r.enabled && r.level > 0 ? 1 : 0, now);
       this.setLiquidParamStepped('rainVariant', rVarIdx, now);
 
@@ -1127,15 +1158,15 @@ export class CoastalAudioEngine {
 
       if (v === 'b') {
         this.puddlesNodes.bubbleHp.frequency.setTargetAtTime(240, now, tau);
-        this.puddlesNodes.bubbleLp.frequency.setTargetAtTime(4400 - pi * 600, now, tau);
+        this.puddlesNodes.bubbleLp.frequency.setTargetAtTime(5200 - pi * 800, now, tau);
         this.puddlesNodes.bubbleGain.gain.setTargetAtTime(0.68 + pi * 0.28, now, tau);
       } else if (v === 'c') {
         this.puddlesNodes.bubbleHp.frequency.setTargetAtTime(320, now, tau);
-        this.puddlesNodes.bubbleLp.frequency.setTargetAtTime(6200, now, tau);
+        this.puddlesNodes.bubbleLp.frequency.setTargetAtTime(8600 - pi * 1200, now, tau);
         this.puddlesNodes.bubbleGain.gain.setTargetAtTime(0.36 + pi * 0.22, now, tau);
       } else {
         this.puddlesNodes.bubbleHp.frequency.setTargetAtTime(340, now, tau);
-        this.puddlesNodes.bubbleLp.frequency.setTargetAtTime(7600 - pi * 900, now, tau);
+        this.puddlesNodes.bubbleLp.frequency.setTargetAtTime(11800 - pi * 3600, now, tau);
         this.puddlesNodes.bubbleGain.gain.setTargetAtTime(0.62 + pi * 0.28, now, tau);
       }
     }
@@ -1238,6 +1269,49 @@ export class CoastalAudioEngine {
       this.telemetry.lightningFlash *= Math.exp(-tickDt * 3.0);
     } else {
       this.telemetry.lightningFlash = 0;
+    }
+
+    // Global Foreground Attention Token Bucket (arousal budget preventing simultaneous foreground pile-ups)
+    let fgEnabledCount = 0;
+    let fgIntensitySum = 0;
+    if (this.mix.thunder.enabled && this.mix.thunder.level > 0) {
+      fgEnabledCount++;
+      fgIntensitySum += this.mix.thunder.intensity / 100;
+    }
+    if (this.mix.birds.enabled && this.mix.birds.level > 0) {
+      fgEnabledCount++;
+      fgIntensitySum += this.mix.birds.intensity / 100;
+    }
+    if (this.mix.foghorn.enabled && this.mix.foghorn.level > 0) {
+      fgEnabledCount++;
+      fgIntensitySum += this.mix.foghorn.intensity / 100;
+    }
+    const avgFgIntensity = fgEnabledCount > 0 ? fgIntensitySum / fgEnabledCount : 0.4;
+    this.attentionTokens = Math.min(
+      6.0,
+      this.attentionTokens + tickDt * (0.075 + 0.095 * avgFgIntensity),
+    );
+
+    // Slow 30-90 s atmospheric propagation OU drift for over-water foghorn fading (+/-4 to 5 dB)
+    this.fogFadeDb +=
+      (-this.fogFadeDb / 55) * tickDt +
+      0.55 * Math.sqrt(tickDt) * (Math.random() + Math.random() - 1.0);
+    this.fogFadeDb = Math.max(-5.5, Math.min(4.5, this.fogFadeDb));
+
+    // Subtle -2.2 dB presence pocket (2.4 kHz rain EQ + wind foliage duck) during close gull calls
+    const gullDuckActive = now < this.gullPresenceDuckUntil;
+    this.setActorsParam(
+      'gullPresenceDuck',
+      gullDuckActive ? 0.78 : 1.0,
+      now,
+      gullDuckActive ? 0.06 : 0.28,
+    );
+    if (this.rainNodes) {
+      this.rainNodes.presenceEq.gain.setTargetAtTime(
+        gullDuckActive ? -2.2 : 0,
+        now,
+        gullDuckActive ? 0.06 : 0.28,
+      );
     }
 
     // 1. 6-Layer Physically Grounded Hydro-Acoustic Ocean Wave Engine
@@ -1387,7 +1461,7 @@ export class CoastalAudioEngine {
         let swellFreqTarget = 115 + waveEnergy * (115 + wi * 165);
         let crestGainTarget = 0.012 + Math.pow(crestWallEnergy, 1.35) * (0.24 + wi * 0.44);
         let crestFreqTarget = 1750 + crestWallEnergy * (950 + wi * 1250);
-        let foamGainTarget = Math.pow(Math.max(0, backwashEnergy - 0.04), 1.15) * (0.065 + wi * 0.085);
+        let foamGainTarget = Math.pow(Math.max(0, backwashEnergy - 0.04), 1.15) * (0.048 + wi * 0.065);
         let sprayGainTarget = Math.pow(Math.max(0, crestWallEnergy - 0.3), 1.6) * (0.014 + wi * 0.055);
 
         if (waveVar === 'b') {
@@ -1395,14 +1469,14 @@ export class CoastalAudioEngine {
           swellFreqTarget = 110 + waveEnergy * (100 + wi * 140);
           crestGainTarget = 0.016 + Math.pow(crestWallEnergy, 1.25) * (0.22 + wi * 0.38);
           crestFreqTarget = 1550 + crestWallEnergy * (850 + wi * 1150);
-          foamGainTarget = Math.pow(Math.max(0, backwashEnergy - 0.03), 1.1) * (0.08 + wi * 0.095);
+          foamGainTarget = Math.pow(Math.max(0, backwashEnergy - 0.03), 1.1) * (0.058 + wi * 0.072);
         } else if (waveVar === 'c') {
           const washDrive = Math.min(1.15, waveEnergy * 0.4 + backwashEnergy * 0.8);
           swellGainTarget = 0.09 + waveEnergy * (0.45 + wi * 0.44);
           swellFreqTarget = 100 + waveEnergy * (115 + wi * 150);
           crestGainTarget = 0.015 + Math.pow(washDrive, 1.4) * (0.28 + wi * 0.44);
           crestFreqTarget = 420 + washDrive * (1200 + wi * 1850);
-          foamGainTarget = Math.pow(Math.max(0, backwashEnergy - 0.06), 1.3) * (0.035 + wi * 0.05);
+          foamGainTarget = Math.pow(Math.max(0, backwashEnergy - 0.06), 1.3) * (0.028 + wi * 0.04);
           sprayGainTarget = Math.pow(Math.max(0, backwashEnergy - 0.08), 1.35) * (0.05 + wi * 0.13);
         }
 
@@ -1414,7 +1488,7 @@ export class CoastalAudioEngine {
         this.wavesNodes.sprayGain.gain.setTargetAtTime(sprayGainTarget, now, 0.14);
         this.wavesNodes.panner.pan.setTargetAtTime(Math.max(-0.62, Math.min(0.62, avgPan)), now, 0.22);
 
-        const foamPps = 1750 + backwashEnergy * 480 + wi * 480;
+        const foamPps = 380 + backwashEnergy * 340 + wi * 220;
         const waveBubDrive = Math.min(1, crestWallEnergy * 0.65 + backwashEnergy * 0.55);
         const waveBubRate = waveVar === 'c' ? 3 : 5 + waveBubDrive * (14 + wi * 36);
         const waveBubGain = waveVar === 'c' ? 0.05 : 0.12 + waveBubDrive * (0.28 + wi * 0.3);
@@ -1553,7 +1627,7 @@ export class CoastalAudioEngine {
           spawnRainSurfaceImpact(
             this.ctx,
             this.buffers,
-            this.rainNodes.outGain,
+            this.rainNodes.subHp,
             this.rainNodes.woodInput,
             now + Math.random() * Math.min(0.046, tickDt),
             rainI,
@@ -1732,11 +1806,17 @@ export class CoastalAudioEngine {
     // 5. Thunder
     const thunderCfg = this.mix.thunder;
     if (thunderCfg.enabled && thunderCfg.level > 0 && now >= this.nextThunderAt) {
-      this.triggerThunder(now);
       const ti = thunderCfg.intensity / 100;
-      const minGap = 24 - ti * 17.5;
-      const maxGap = 48 - ti * 31;
-      this.nextThunderAt = now + minGap + Math.random() * Math.max(4, maxGap - minGap);
+      const thunderCost = thunderCfg.variant === 'c' ? 2.2 : 2.6 + ti * 1.4;
+      if (this.attentionTokens >= thunderCost) {
+        this.attentionTokens = Math.max(0, this.attentionTokens - thunderCost);
+        this.triggerThunder(now);
+        const minGap = 24 - ti * 17.5;
+        const maxGap = 48 - ti * 31;
+        this.nextThunderAt = now + minGap + Math.random() * Math.max(4, maxGap - minGap);
+      } else {
+        this.nextThunderAt = now + 3.0 + Math.random() * 3.0;
+      }
     }
 
     // 6. Seagulls
@@ -1748,12 +1828,19 @@ export class CoastalAudioEngine {
       } else if (now < this.foghornActiveUntil) {
         this.nextBirdAt = this.foghornActiveUntil + 2.5 + Math.random() * 2.8;
       } else {
-        this.triggerCoastalBird(now, false);
-        const bi = birdsCfg.intensity / 100;
-        const meanInterval = bi > 0.72 ? 24 + (bi - 0.72) * 32 : 28 - bi * 14;
-        const uRand = Math.max(0.04, Math.min(0.98, Math.random()));
-        const weibullWait = meanInterval * Math.pow(-Math.log(1 - uRand), 1 / 1.8);
-        this.nextBirdAt = now + Math.max(10.5, Math.min(54, weibullWait));
+        const birdVar: LayerVariant = birdsCfg.variant || 'a';
+        const birdCost = birdVar === 'c' ? 1.0 : birdVar === 'b' ? 2.0 : 1.5;
+        if (this.attentionTokens >= birdCost) {
+          this.attentionTokens = Math.max(0, this.attentionTokens - birdCost);
+          this.triggerCoastalBird(now, false);
+          const bi = birdsCfg.intensity / 100;
+          const meanInterval = bi > 0.72 ? 24 + (bi - 0.72) * 32 : 28 - bi * 14;
+          const uRand = Math.max(0.04, Math.min(0.98, Math.random()));
+          const weibullWait = meanInterval * Math.pow(-Math.log(1 - uRand), 1 / 1.8);
+          this.nextBirdAt = now + Math.max(10.5, Math.min(54, weibullWait));
+        } else {
+          this.nextBirdAt = now + 2.5 + Math.random() * 3.0;
+        }
       }
     }
 
@@ -1773,37 +1860,46 @@ export class CoastalAudioEngine {
       this.setActorsParam('seaSwell', seaSwellDrive, now, 0.2);
 
       if (now >= this.nextFoghornAt) {
-        if (fogVar === 'a') {
-          this.triggerFoghorn(now, fi, fogVar, 2.35);
-          if (this.foghornGroupStep === 0) {
-            this.foghornGroupStep = 1;
-            this.nextFoghornAt = now + 4.45;
-          } else {
-            this.foghornGroupStep = 0;
-            this.nextFoghornAt = now + (28 - fi * 10) + Math.random() * 6;
-          }
-        } else if (fogVar === 'b') {
-          if (this.foghornGroupStep === 0) {
-            this.triggerFoghorn(now, fi, fogVar, 4.3);
-            if (fi > 0.48 && Math.random() < 0.6) {
-              this.foghornGroupStep = 1;
-              this.nextFoghornAt = now + 5.7;
-            } else {
-              this.nextFoghornAt = now + (36 - fi * 13) + Math.random() * 12;
-            }
-          } else if (this.foghornGroupStep === 1) {
-            this.triggerFoghorn(now, fi, fogVar, 1.15);
-            this.foghornGroupStep = 2;
-            this.nextFoghornAt = now + 2.3;
-          } else {
-            this.triggerFoghorn(now, fi, fogVar, 1.15);
-            this.foghornGroupStep = 0;
-            this.nextFoghornAt = now + (38 - fi * 14) + Math.random() * 14;
-          }
+        const fogCost = 1.0;
+        if (this.foghornGroupStep === 0 && this.attentionTokens < fogCost) {
+          this.nextFoghornAt = now + 3.0 + Math.random() * 2.5;
         } else {
-          this.foghornGroupStep = 0;
-          this.triggerFoghorn(now, fi, fogVar, 3.0 + Math.random() * 0.9);
-          this.nextFoghornAt = now + (26 - fi * 10) + Math.random() * 12;
+          if (this.foghornGroupStep === 0) {
+            this.attentionTokens = Math.max(0, this.attentionTokens - fogCost);
+          }
+          const atmosFadeMult = Math.pow(10, this.fogFadeDb / 20);
+          if (fogVar === 'a') {
+            this.triggerFoghorn(now, fi, fogVar, 2.35, atmosFadeMult);
+            if (this.foghornGroupStep === 0) {
+              this.foghornGroupStep = 1;
+              this.nextFoghornAt = now + 4.45;
+            } else {
+              this.foghornGroupStep = 0;
+              this.nextFoghornAt = now + (28 - fi * 10) + Math.random() * 6;
+            }
+          } else if (fogVar === 'b') {
+            if (this.foghornGroupStep === 0) {
+              this.triggerFoghorn(now, fi, fogVar, 4.3, atmosFadeMult);
+              if (fi > 0.48 && Math.random() < 0.6) {
+                this.foghornGroupStep = 1;
+                this.nextFoghornAt = now + 5.7;
+              } else {
+                this.nextFoghornAt = now + (36 - fi * 13) + Math.random() * 12;
+              }
+            } else if (this.foghornGroupStep === 1) {
+              this.triggerFoghorn(now, fi, fogVar, 1.15, atmosFadeMult);
+              this.foghornGroupStep = 2;
+              this.nextFoghornAt = now + 2.3;
+            } else {
+              this.triggerFoghorn(now, fi, fogVar, 1.15, atmosFadeMult);
+              this.foghornGroupStep = 0;
+              this.nextFoghornAt = now + (38 - fi * 14) + Math.random() * 14;
+            }
+          } else {
+            this.foghornGroupStep = 0;
+            this.triggerFoghorn(now, fi, fogVar, 3.0 + Math.random() * 0.9, atmosFadeMult);
+            this.nextFoghornAt = now + (26 - fi * 10) + Math.random() * 12;
+          }
         }
       }
 
@@ -1852,6 +1948,7 @@ export class CoastalAudioEngine {
     intensity: number,
     variant: LayerVariant,
     durOverride?: number,
+    atmosFadeMult = 1.0,
   ): void {
     if (!this.ctx || !this.buffers || !this.foghornOutGain) return;
     const {dur} = spawnFoghornEvent(
@@ -1863,6 +1960,7 @@ export class CoastalAudioEngine {
       variant,
       durOverride,
       this.sporadicTracker,
+      atmosFadeMult,
     );
     this.foghornActiveUntil = Math.max(this.foghornActiveUntil, time + dur + 1.3);
   }
@@ -1878,13 +1976,16 @@ export class CoastalAudioEngine {
     }
 
     if (this.actorsWorklet) {
-      scheduleCoastalGullPhrase(
+      const {endTime, isClose} = scheduleCoastalGullPhrase(
         (at, msg) => this.queueActorMessage(at, msg),
         time,
         intensity,
         variant,
         isManualAudition,
       );
+      if (isClose) {
+        this.gullPresenceDuckUntil = Math.max(this.gullPresenceDuckUntil, endTime + 0.25);
+      }
       return;
     }
 
@@ -1896,5 +1997,8 @@ export class CoastalAudioEngine {
       variant,
       this.sporadicTracker,
     );
+    if (variant !== 'c') {
+      this.gullPresenceDuckUntil = Math.max(this.gullPresenceDuckUntil, time + 0.75);
+    }
   }
 }

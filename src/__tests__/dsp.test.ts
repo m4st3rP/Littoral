@@ -2,6 +2,7 @@ import {describe, expect, it} from 'vitest';
 import {
   computeModePoleRadius,
   createBrassCurves,
+  createHalfWaveRectCurve,
   crossfadeLoopEdges,
   expDecayCoeff,
   onePoleAlpha,
@@ -96,5 +97,21 @@ describe('physical DSP math helpers', () => {
     }
     // Horn curve is intentionally asymmetric to generate even + odd brass harmonics
     expect(Math.abs(hornCurve[1023])).not.toBeCloseTo(Math.abs(hornCurve[0]), 2);
+  });
+
+  it('generates exact half-wave rectification curve RN = max(x, 0) for thunder rumbler AM', () => {
+    const curve = createHalfWaveRectCurve();
+    expect(curve.length).toBe(1025);
+    expect(curve[0]).toBe(0);
+    expect(curve[256]).toBe(0);
+    expect(curve[511]).toBe(0);
+    expect(curve[512]).toBe(0);
+    expect(curve[768]).toBeCloseTo(0.5, 5);
+    expect(curve[1024]).toBeCloseTo(1, 5);
+    for (let i = 0; i < curve.length; i++) {
+      expect(Number.isFinite(curve[i])).toBe(true);
+      expect(curve[i]).toBeGreaterThanOrEqual(0);
+      expect(curve[i]).toBeLessThanOrEqual(1);
+    }
   });
 });

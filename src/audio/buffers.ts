@@ -1,4 +1,9 @@
-import {createBrassCurves, crossfadeLoopEdges, onePoleAlpha} from './dspMath';
+import {
+  createBrassCurves,
+  createHalfWaveRectCurve,
+  crossfadeLoopEdges,
+  onePoleAlpha,
+} from './dspMath';
 
 export interface AudioBufferBank {
   pinkA: AudioBuffer;
@@ -11,6 +16,7 @@ export interface AudioBufferBank {
   reverbImpulse: AudioBuffer;
   brassCurve: Float32Array<ArrayBuffer>;
   hornCurve: Float32Array<ArrayBuffer>;
+  halfWaveRectCurve: Float32Array<ArrayBuffer>;
 }
 
 function createPinkNoiseBuffer(ctx: AudioContext, sampleRate: number, seconds: number): AudioBuffer {
@@ -91,8 +97,8 @@ export function createVelvetNoiseBuffer(
   const sr = ctx.sampleRate;
   const length = Math.floor(sr * seconds);
   const buffer = ctx.createBuffer(2, length, sr);
-  const td = Math.max(8, Math.floor(sr / Math.max(400, densityPps)));
-  const lpAlpha = onePoleAlpha(2700, sr);
+  const td = Math.max(8, Math.floor(sr / Math.max(200, densityPps)));
+  const lpAlpha = onePoleAlpha(10500, sr);
 
   for (let ch = 0; ch < 2; ch++) {
     const data = buffer.getChannelData(ch);
@@ -100,7 +106,8 @@ export function createVelvetNoiseBuffer(
     for (let grid = 0; grid + td < length; grid += td) {
       const idx = grid + Math.floor(Math.random() * td);
       const sign = Math.random() < 0.5 ? -1 : 1;
-      data[idx] = sign * 0.3;
+      const amp = 0.16 + 0.36 * Math.random() * Math.random();
+      data[idx] = sign * amp;
     }
     for (let i = 0; i < length; i++) {
       lp += lpAlpha * (data[i] - lp);
@@ -188,6 +195,7 @@ function createCoastalReverbImpulse(ctx: AudioContext): AudioBuffer {
 export function buildAudioBuffers(ctx: AudioContext): AudioBufferBank {
   const sr = ctx.sampleRate;
   const {brassCurve, hornCurve} = createBrassCurves(1024);
+  const halfWaveRectCurve = createHalfWaveRectCurve(1024);
 
   return {
     pinkA: createPinkNoiseBuffer(ctx, sr, 13.1),
@@ -195,10 +203,11 @@ export function buildAudioBuffers(ctx: AudioContext): AudioBufferBank {
     brownA: createBrownNoiseBuffer(ctx, sr, 17.7),
     brownB: createBrownNoiseBuffer(ctx, sr, 23.9),
     white: createWhiteNoiseBuffer(ctx, sr, 11.3),
-    velvetFoam: createVelvetNoiseBuffer(ctx, 13.7, 1650),
+    velvetFoam: createVelvetNoiseBuffer(ctx, 13.7, 640),
     sparseRain: createSparseGritNoiseBuffer(ctx, 14.3, 340, 0.54),
     reverbImpulse: createCoastalReverbImpulse(ctx),
     brassCurve,
     hornCurve,
+    halfWaveRectCurve,
   };
 }

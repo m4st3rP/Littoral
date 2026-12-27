@@ -4,6 +4,11 @@ export type QueueActorMessageFn = (at: number, msg: Record<string, unknown>) => 
 
 type GullCallType = 'kyow' | 'long' | 'mew' | 'kek';
 
+export interface GullPhraseResult {
+  endTime: number;
+  isClose: boolean;
+}
+
 /**
  * Schedules a physically grounded coastal gull vocalization phrase (lead call + optional distant
  * call-and-response) into the Mindlin RK4 avian syrinx AudioWorklet.
@@ -14,7 +19,7 @@ export function scheduleCoastalGullPhrase(
   intensity: number,
   variant: LayerVariant,
   isManualAudition: boolean,
-): void {
+): GullPhraseResult {
   const flyDir = Math.random() < 0.5 ? 1 : -1;
   const speed = (11.3 + Math.random() * 3.2) * flyDir;
   const panCenter = (Math.random() - 0.5) * 1.15;
@@ -35,10 +40,11 @@ export function scheduleCoastalGullPhrase(
 
     if (callType === 'long') {
       let cursor = at;
+      // Phase I: Low hoarse head-down drop (near-SNILC)
       queueMessage(cursor, {
         type: 'birdCall',
-        dur: 0.42,
-        gamma: 6400 + Math.random() * 500,
+        dur: 0.38,
+        gamma: 6300 + Math.random() * 450,
         asym: 1.24,
         alpha: -0.15,
         betaStart: -0.14,
@@ -47,30 +53,60 @@ export function scheduleCoastalGullPhrase(
         peakRatio: 0.3,
         eps: 0.018,
         eta: 0.3,
-        gain: distGain * 0.85,
+        gain: distGain * 0.82,
         breathAmt: 0.14,
-        vtl: 0.215,
+        vtl: 0.205,
         trachRefl: 0.66,
         oecFreq: 2150,
         oecQ: 2.3,
-        beakHp: 840,
+        beakHp: 820,
         isoLp,
         vx: speed * 0.5,
         y0: yDist,
         z0: zAlt,
         panStart: panS,
-        panEnd: panS + (panE - panS) * 0.2,
+        panEnd: panS + (panE - panS) * 0.15,
       });
-      cursor += 0.48;
+      cursor += 0.43;
 
-      const arches = 3 + Math.floor(Math.random() * 3);
+      // Phase II: Rising head-throw transition sweeping out of SNILC into bright harmonic stack
+      queueMessage(cursor, {
+        type: 'birdCall',
+        dur: 0.26,
+        gamma: 7700 + Math.random() * 500,
+        asym: 1.21,
+        alpha: -0.15,
+        betaStart: -0.06,
+        betaPeak: -0.265,
+        betaEnd: -0.21,
+        peakRatio: 0.62,
+        eps: 0.017,
+        eta: 0.25,
+        gain: distGain * 0.94,
+        breathAmt: 0.15,
+        vtl: 0.216,
+        trachRefl: 0.65,
+        oecFreq: 2450,
+        oecQ: 2.4,
+        beakHp: 1020,
+        isoLp,
+        vx: speed * 0.58,
+        y0: yDist,
+        z0: zAlt,
+        panStart: panS + (panE - panS) * 0.15,
+        panEnd: panS + (panE - panS) * 0.3,
+      });
+      cursor += 0.32;
+
+      // Phase III: Loud arched series with +10% trachea elongation (0.205 -> 0.226 m) & open beak HPF
+      const arches = 4 + Math.floor(Math.random() * 3);
       for (let a = 0; a < arches; a++) {
-        const uDur = 0.23 + Math.random() * 0.08;
-        const frac = (a + 1) / (arches + 1);
+        const uDur = 0.22 + Math.random() * 0.08;
+        const frac = 0.3 + ((a + 1) / (arches + 1)) * 0.7;
         queueMessage(cursor, {
           type: 'birdCall',
           dur: uDur,
-          gamma: 8600 + Math.random() * 700 - a * 180,
+          gamma: 8650 + Math.random() * 650 - a * 165,
           asym: 1.18 + Math.random() * 0.12,
           alpha: -0.15,
           betaStart: -0.22,
@@ -79,19 +115,19 @@ export function scheduleCoastalGullPhrase(
           peakRatio: 0.24,
           eps: 0.016,
           eta: 0.22,
-          gain: distGain * (1.05 - a * 0.08),
+          gain: distGain * (1.05 - a * 0.075),
           breathAmt: 0.16,
-          vtl: 0.222,
+          vtl: 0.226,
           trachRefl: 0.64,
           oecFreq: 2650 + Math.random() * 350,
           oecQ: 2.5,
-          beakHp: 1120,
+          beakHp: 1180,
           isoLp,
           vx: speed * 0.65,
           y0: yDist,
           z0: zAlt,
           panStart: panS + (panE - panS) * frac,
-          panEnd: panS + (panE - panS) * Math.min(1, frac + 0.18),
+          panEnd: panS + (panE - panS) * Math.min(1, frac + 0.14),
         });
         cursor += uDur + 0.11 + Math.random() * 0.05;
       }
@@ -201,6 +237,7 @@ export function scheduleCoastalGullPhrase(
   };
 
   let leadEnd = time + 0.5;
+  const isClose = variant !== 'c';
   if (variant === 'b') {
     const pick = Math.random() < 0.52 ? 'kyow' : 'kek';
     leadEnd = scheduleMindlinGull(time, pick, false, panCenter);
@@ -213,6 +250,7 @@ export function scheduleCoastalGullPhrase(
     leadEnd = scheduleMindlinGull(time, pick, false, panCenter);
   }
 
+  let phraseEnd = leadEnd;
   const answerChance = isManualAudition ? 0.8 : variant === 'c' ? 0.45 : 0.68 + intensity * 0.2;
   if (Math.random() < answerChance) {
     const answers = variant === 'b' && Math.random() < 0.45 ? 2 : 1;
@@ -226,7 +264,9 @@ export function scheduleCoastalGullPhrase(
         ),
       );
       const answerType = variant === 'b' ? 'kyow' : Math.random() < 0.65 ? 'kyow' : 'mew';
-      scheduleMindlinGull(answerAt, answerType, true, oppositeBearing);
+      const ansEnd = scheduleMindlinGull(answerAt, answerType, true, oppositeBearing);
+      if (ansEnd > phraseEnd) phraseEnd = ansEnd;
     }
   }
+  return {endTime: phraseEnd, isClose};
 }

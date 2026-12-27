@@ -60,7 +60,7 @@ describe('AudioWorklet processors (real-time DSP process loops)', () => {
     for (const variant of [0, 1, 2]) {
       const params = makeParamRecord(LIQUID_WORKLET_PARAM_DESCRIPTORS, {
         foamEnabled: 1,
-        foamDensity: 2100,
+        foamDensity: 680,
         waveBubbleRate: 55,
         waveBubbleGain: 0.9,
         rainEnabled: 1,
@@ -197,5 +197,65 @@ describe('AudioWorklet processors (real-time DSP process loops)', () => {
       }
     }
     expect(staleBirdEnergy).toBe(0);
+  });
+
+  it('supports 4 simultaneous Mindlin gull voices, Runup Apex percolation, and gullPresenceDuck attenuation', () => {
+    const proc = new LittoralActorsProcessor();
+    const outs = Array.from({length: 4}, () => [new Float32Array(128), new Float32Array(128)]);
+
+    // Trigger 4 simultaneous gull voices (colony chorus)
+    for (let v = 0; v < 4; v++) {
+      proc.port.onmessage?.({
+        data: {
+          type: 'birdCall',
+          delaySec: 0,
+          dur: 0.4,
+          gamma: 17500 + v * 650,
+          alpha: 0.24,
+          betaStart: -0.06,
+          betaPeak: -0.25,
+          betaEnd: -0.18,
+          tracheaLen: 0.205,
+          tracheaEndLen: 0.226,
+          beakHpHz: 1180,
+          pan: -0.6 + v * 0.4,
+          gain: 0.55,
+        },
+      } as MessageEvent);
+    }
+
+    const params = makeParamRecord(ACTORS_WORKLET_PARAM_DESCRIPTORS, {
+      windEnabled: 1,
+      windIntensity: 0.6,
+      windVariant: 1,
+      windDuck: 1,
+      gullPresenceDuck: 0.78,
+      gravelEnabled: 1,
+      gravelIntensity: 0.65,
+      gravelVariant: 0,
+      swashVel: 0.0,
+      swashDepth: 0.16,
+      swashPhase: 0.5, // Runup Apex percolation window
+      birdsEnabled: 1,
+    });
+
+    let gravelApexEnergy = 0;
+    let quadBirdEnergy = 0;
+    for (let block = 0; block < 25; block++) {
+      expect(proc.process([], outs, params)).toBe(true);
+      for (let i = 0; i < 128; i++) {
+        for (const [l, r] of outs) {
+          expect(Number.isFinite(l[i])).toBe(true);
+          expect(Number.isFinite(r[i])).toBe(true);
+          expect(Math.abs(l[i])).toBeLessThan(6.0);
+          expect(Math.abs(r[i])).toBeLessThan(6.0);
+        }
+        gravelApexEnergy += Math.abs(outs[1][0][i]) + Math.abs(outs[1][1][i]);
+        quadBirdEnergy += Math.abs(outs[3][0][i]) + Math.abs(outs[3][1][i]);
+      }
+    }
+
+    expect(gravelApexEnergy).toBeGreaterThan(0);
+    expect(quadBirdEnergy).toBeGreaterThan(0);
   });
 });

@@ -702,11 +702,14 @@ export function spawnThunderEvent(
   const modLp = ctx.createBiquadFilter();
   modLp.type = 'lowpass';
   modLp.frequency.value = 2.6 + Math.random() * 2.0;
+  // Half-wave rectification: RN = max(H_LP(WN2), 0) for positive-going turbulent rumble billows
+  const modRect = ctx.createWaveShaper();
+  modRect.curve = buffers.halfWaveRectCurve;
   const modDepth = ctx.createGain();
-  modDepth.gain.value = 0.42;
+  modDepth.gain.value = 0.95;
 
   const rumblerModGain = ctx.createGain();
-  rumblerModGain.gain.value = 0.65;
+  rumblerModGain.gain.value = 0.35;
 
   const rumblerEnv = ctx.createGain();
   const rumblerPeak =
@@ -722,7 +725,8 @@ export function spawnThunderEvent(
   rumblerPan.pan.value = basePan * (variant === 'c' ? 0.3 : 0.55);
 
   modSrc.connect(modLp);
-  modLp.connect(modDepth);
+  modLp.connect(modRect);
+  modRect.connect(modDepth);
   modDepth.connect(rumblerModGain.gain);
 
   rumblerSrc.connect(rumblerHp);
@@ -739,6 +743,7 @@ export function spawnThunderEvent(
       rumblerSrc.disconnect();
       modSrc.disconnect();
       modLp.disconnect();
+      modRect.disconnect();
       modDepth.disconnect();
       rumblerHp.disconnect();
       rumblerLp.disconnect();
@@ -929,7 +934,9 @@ export function spawnFoghornEvent(
   variant: LayerVariant,
   durOverride?: number,
   tracker?: SporadicTracker,
+  atmosFadeMult = 1.0,
 ): FoghornSpawnResult {
+  const fade = Math.max(0.45, Math.min(1.65, atmosFadeMult));
   const isSteamChime = variant === 'c' && Math.random() < 0.52;
   const dur =
     durOverride ??
@@ -987,7 +994,13 @@ export function spawnFoghornEvent(
   f3.gain.value = isSteamChime ? 2.8 : 3.2;
 
   const distKm = variant === 'c' ? (isSteamChime ? 2.4 : 4.8) : variant === 'b' ? 2.6 : 1.9;
-  const isoCut = Math.max(260, Math.min(920, 1080 * Math.exp(-distKm * 0.28) + intensity * 120));
+  const isoCut = Math.max(
+    240,
+    Math.min(
+      960,
+      (1080 * Math.exp(-distKm * 0.28) + intensity * 120) * (0.85 + 0.15 * fade),
+    ),
+  );
 
   const fogLp1 = ctx.createBiquadFilter();
   fogLp1.type = 'lowpass';
@@ -1014,7 +1027,7 @@ export function spawnFoghornEvent(
   driftDepth.gain.linearRampToValueAtTime(0, time + dur + Math.min(0.06, releaseDur * 0.5));
 
   const envGain = ctx.createGain();
-  const peak = (variant === 'c' ? 0.25 : 0.34) + intensity * 0.11;
+  const peak = ((variant === 'c' ? 0.25 : 0.34) + intensity * 0.11) * fade;
   envGain.gain.setValueAtTime(0.0001, time);
   envGain.gain.linearRampToValueAtTime(peak * 1.04, time + attackDur);
   envGain.gain.linearRampToValueAtTime(peak * 0.96, time + attackDur + 0.14);

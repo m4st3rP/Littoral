@@ -78,3 +78,16 @@ export function createBrassCurves(curveLen = 1024): {
   }
   return {brassCurve, hornCurve};
 }
+
+/**
+ * Half-wave rectification transfer curve RN = max(x, 0) for Fineberg-Walters-Reiss
+ * thunder Rumbler amplitude modulation.
+ */
+export function createHalfWaveRectCurve(curveLen = 1025): Float32Array<ArrayBuffer> {
+  const curve = new Float32Array(new ArrayBuffer(curveLen * 4));
+  for (let i = 0; i < curveLen; i++) {
+    const x = (i * 2) / (curveLen - 1) - 1;
+    curve[i] = x > 0 ? x : 0;
+  }
+  return curve;
+}
