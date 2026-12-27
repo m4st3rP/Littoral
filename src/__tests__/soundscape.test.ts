@@ -20,7 +20,7 @@ describe('soundscape presets and storm index', () => {
       expect(idx).toBeLessThanOrEqual(1);
     }
     const calm = computeStormIndex(BUILT_IN_PRESETS[0].layers);
-    const storm = computeStormIndex(BUILT_IN_PRESETS[2].layers);
+    const storm = computeStormIndex(BUILT_IN_PRESETS[BUILT_IN_PRESETS.length - 1].layers);
     expect(storm).toBeGreaterThan(calm);
   });
 
