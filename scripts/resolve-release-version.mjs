@@ -8,8 +8,12 @@ const SAFE_TAG_RE = /^[a-zA-Z0-9._+-]+$/;
 
 /**
  * Computes a monotonically increasing Android versionCode (1..2100000000) from a
- * SemVer string. Stable releases end in 9; pre-releases occupy 0..8 beneath the
- * target stable release so upgrades always move forward cleanly.
+ * SemVer string. Allocates 1,000 slots per patch release:
+ * - other/dev prereleases: +0..99
+ * - alpha prereleases:     +100..399
+ * - beta prereleases:      +400..699
+ * - rc prereleases:        +700..998
+ * - stable release:        +999
  *
  * @param {string} versionName
  * @param {number} fallbackRunNumber
@@ -23,18 +27,32 @@ export function computeAndroidVersionCode(versionName, fallbackRunNumber = 1) {
   }
 
   const major = Math.min(200, Math.max(0, Number.parseInt(match[1], 10)));
-  const minor = Math.min(999, Math.max(0, Number.parseInt(match[2], 10)));
-  const patch = Math.min(999, Math.max(0, Number.parseInt(match[3], 10)));
+  const minor = Math.min(99, Math.max(0, Number.parseInt(match[2], 10)));
+  const patch = Math.min(99, Math.max(0, Number.parseInt(match[3], 10)));
   const prerelease = match[4];
 
-  const base = major * 10_000_000 + minor * 10_000 + patch * 10;
+  const base = major * 10_000_000 + minor * 100_000 + patch * 1_000;
   if (!prerelease) {
-    return Math.max(1, base + 9);
+    return Math.max(1, base + 999);
+  }
+
+  const lowerPre = prerelease.toLowerCase();
+  let channelOffset = 0;
+  let maxPreNum = 99;
+  if (/(^|[.-])rc([.-]|\d|$)/.test(lowerPre)) {
+    channelOffset = 700;
+    maxPreNum = 298;
+  } else if (/(^|[.-])beta([.-]|\d|$)/.test(lowerPre)) {
+    channelOffset = 400;
+    maxPreNum = 299;
+  } else if (/(^|[.-])alpha([.-]|\d|$)/.test(lowerPre)) {
+    channelOffset = 100;
+    maxPreNum = 299;
   }
 
   const numMatch = /(\d+)(?!.*\d)/.exec(prerelease);
-  const preNum = numMatch ? Math.min(8, Math.max(0, Number.parseInt(numMatch[1], 10))) : 0;
-  return Math.max(1, base + preNum);
+  const preNum = numMatch ? Math.min(maxPreNum, Math.max(0, Number.parseInt(numMatch[1], 10))) : 0;
+  return Math.max(1, base + channelOffset + preNum);
 }
 
 /**
@@ -117,7 +135,10 @@ export function resolveReleaseVersion(options) {
 
   // 1. Explicit v* tag push
   if (ref.startsWith('refs/tags/')) {
-    const tag = ref.slice('refs/tags/'.length);
+    const tag = ref.slice('refs/tags/'.length).trim();
+    if (!SAFE_TAG_RE.test(tag)) {
+      throw new Error(`Invalid git tag "${tag}". Use letters, numbers, ".", "_", "+", or "-".`);
+    }
     const versionName = tag.replace(/^v/, '');
     const prerelease = /-/.test(versionName);
     return {

@@ -50,6 +50,10 @@ public final class LittoralMediaState {
         }
     }
 
+    public static boolean hasActionListener() {
+        return actionListener != null;
+    }
+
     public static void dispatchAction(String action) {
         ActionListener listener = actionListener;
         if (listener != null && action != null) {

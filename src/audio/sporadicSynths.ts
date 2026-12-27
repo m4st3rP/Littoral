@@ -21,6 +21,27 @@ export interface FoghornSpawnResult {
   dur: number;
 }
 
+export interface SporadicTracker {
+  track(source: AudioScheduledSourceNode, onEnded: () => void): void;
+}
+
+function randomBufferOffset(buffer: AudioBuffer, minTailSec = 0.25): number {
+  const maxStart = Math.max(0, buffer.duration - minTailSec);
+  return maxStart > 0 ? Math.random() * maxStart : 0;
+}
+
+function bindScheduledCleanup(
+  source: AudioScheduledSourceNode,
+  onEnded: () => void,
+  tracker?: SporadicTracker,
+): void {
+  if (tracker) {
+    tracker.track(source, onEnded);
+  } else {
+    source.onended = onEnded;
+  }
+}
+
 /**
  * Layer 3 of the 6-Layer Hydro-Acoustic Ocean Wave Engine:
  * Synthesizes plunging air-tube organ-pipe resonance (48-78Hz), falling-lip water slam (~100Hz),
@@ -34,6 +55,7 @@ export function spawnPlungingWaveCrash(
   wave: WaveEventState,
   intensity: number,
   variant: LayerVariant,
+  tracker?: SporadicTracker,
 ): void {
   const isSpilling = variant === 'b';
   const powerVar = 0.52 + Math.random() * 0.85; // Natural +/-8 dB crash-to-crash variation
@@ -84,15 +106,19 @@ export function spawnPlungingWaveCrash(
   tubePeak.connect(lipPeak);
   lipPeak.connect(subGain);
   subGain.connect(panner);
-  subSrc.onended = () => {
-    subSrc.disconnect();
-    subLp.disconnect();
-    tubePeak.disconnect();
-    lipPeak.disconnect();
-    subGain.disconnect();
-    releasePanner();
-  };
-  subSrc.start(time, Math.random() * 9, subDur + 0.08);
+  bindScheduledCleanup(
+    subSrc,
+    () => {
+      subSrc.disconnect();
+      subLp.disconnect();
+      tubePeak.disconnect();
+      lipPeak.disconnect();
+      subGain.disconnect();
+      releasePanner();
+    },
+    tracker,
+  );
+  subSrc.start(time, randomBufferOffset(buffers.brownA, subDur + 0.15), subDur + 0.08);
 
   // 2. Deane-Stokes ~300 Hz Cavity-Collapse Bubble Plume Burst (appears right after impact)
   const cavOnset = time + 0.08;
@@ -112,13 +138,17 @@ export function spawnPlungingWaveCrash(
   cavSrc.connect(cavBp);
   cavBp.connect(cavGain);
   cavGain.connect(panner);
-  cavSrc.onended = () => {
-    cavSrc.disconnect();
-    cavBp.disconnect();
-    cavGain.disconnect();
-    releasePanner();
-  };
-  cavSrc.start(cavOnset, Math.random() * 7, cavDur + 0.08);
+  bindScheduledCleanup(
+    cavSrc,
+    () => {
+      cavSrc.disconnect();
+      cavBp.disconnect();
+      cavGain.disconnect();
+      releasePanner();
+    },
+    tracker,
+  );
+  cavSrc.start(cavOnset, randomBufferOffset(buffers.pinkA, cavDur + 0.15), cavDur + 0.08);
 }
 
 /**
@@ -156,7 +186,7 @@ export function spawnRainSurfaceImpact(
       tapGain.disconnect();
       panner.disconnect();
     };
-    src.start(time, Math.random() * 6, 0.02);
+    src.start(time, randomBufferOffset(buffers.white, 0.05), 0.02);
     return;
   }
 
@@ -189,7 +219,7 @@ export function spawnRainSurfaceImpact(
       bp.connect(g);
       g.connect(panner);
       panner.connect(rainOutGain);
-      src.start(time, Math.random() * 6, dur + 0.01);
+      src.start(time, randomBufferOffset(buffers.white, dur + 0.05), dur + 0.01);
     } else {
       bp.frequency.value = 2200 + Math.random() * 4600;
       bp.Q.value = 2.4;
@@ -204,7 +234,7 @@ export function spawnRainSurfaceImpact(
       bp.connect(g);
       g.connect(panner);
       panner.connect(rainOutGain);
-      src.start(time, Math.random() * 6, dur + 0.01);
+      src.start(time, randomBufferOffset(buffers.white, dur + 0.05), dur + 0.01);
     }
     return;
   }
@@ -237,7 +267,7 @@ export function spawnRainSurfaceImpact(
     g.disconnect();
     panner.disconnect();
   };
-  src.start(time, Math.random() * 6, dur + 0.01);
+  src.start(time, randomBufferOffset(buffers.white, dur + 0.05), dur + 0.01);
 }
 
 /**
@@ -319,7 +349,7 @@ export function spawnPuddleDrop(
         clickG.disconnect();
         releasePanner();
       };
-      clickSrc.start(time, Math.random() * 6, 0.018);
+      clickSrc.start(time, randomBufferOffset(buffers.white, 0.05), 0.018);
     }
     return;
   }
@@ -352,7 +382,7 @@ export function spawnPuddleDrop(
     g.disconnect();
     panner.disconnect();
   };
-  src.start(time, Math.random() * 6, dur + 0.01);
+  src.start(time, randomBufferOffset(buffers.white, dur + 0.05), dur + 0.01);
 }
 
 /** Fallback pebble click cluster when the coastal actors AudioWorklet is unavailable. */
@@ -410,7 +440,7 @@ export function spawnPebbleCluster(
       pan.disconnect();
     };
 
-    src.start(onset, Math.random() * (buffers.white.duration - 0.1), dur + 0.01);
+    src.start(onset, randomBufferOffset(buffers.white, dur + 0.05), dur + 0.01);
   }
 }
 
@@ -426,6 +456,7 @@ export function spawnThunderEvent(
   time: number,
   intensity: number,
   variant: LayerVariant,
+  tracker?: SporadicTracker,
 ): ThunderSpawnResult {
   const distKm =
     variant === 'b'
@@ -473,14 +504,18 @@ export function spawnThunderEvent(
       src.connect(bp);
       bp.connect(g);
       g.connect(prePanner);
-      src.onended = () => {
-        src.disconnect();
-        bp.disconnect();
-        g.disconnect();
-        pendingCrackles--;
-        if (pendingCrackles <= 0) prePanner.disconnect();
-      };
-      src.start(onset, Math.random() * 5, 0.036);
+      bindScheduledCleanup(
+        src,
+        () => {
+          src.disconnect();
+          bp.disconnect();
+          g.disconnect();
+          pendingCrackles--;
+          if (pendingCrackles <= 0) prePanner.disconnect();
+        },
+        tracker,
+      );
+      src.start(onset, randomBufferOffset(buffers.white, 0.08), 0.036);
     }
   }
 
@@ -526,14 +561,18 @@ export function spawnThunderEvent(
       bp.connect(g);
       g.connect(pan);
       pan.connect(destination);
-      src.onended = () => {
-        src.disconnect();
-        hp.disconnect();
-        bp.disconnect();
-        g.disconnect();
-        pan.disconnect();
-      };
-      src.start(onset, Math.random() * 6, dur + 0.05);
+      bindScheduledCleanup(
+        src,
+        () => {
+          src.disconnect();
+          hp.disconnect();
+          bp.disconnect();
+          g.disconnect();
+          pan.disconnect();
+        },
+        tracker,
+      );
+      src.start(onset, randomBufferOffset(src.buffer, dur + 0.1), dur + 0.05);
     }
   }
 
@@ -618,14 +657,18 @@ export function spawnThunderEvent(
     lp.connect(g);
     g.connect(pan);
     pan.connect(destination);
-    src.onended = () => {
-      src.disconnect();
-      hp.disconnect();
-      lp.disconnect();
-      g.disconnect();
-      pan.disconnect();
-    };
-    src.start(segOnset, Math.random() * 7, segDur + 0.08);
+    bindScheduledCleanup(
+      src,
+      () => {
+        src.disconnect();
+        hp.disconnect();
+        lp.disconnect();
+        g.disconnect();
+        pan.disconnect();
+      },
+      tracker,
+    );
+    src.start(segOnset, randomBufferOffset(buffers.pinkA, segDur + 0.12), segDur + 0.08);
   }
 
   // --- STAGE 3: Undulating Rolling Tail (Rumbler) + Marine Inversion Ducting ---
@@ -704,12 +747,12 @@ export function spawnThunderEvent(
       rumblerPan.disconnect();
     }
   };
-  rumblerSrc.onended = cleanupRumbler;
-  modSrc.onended = cleanupRumbler;
+  bindScheduledCleanup(rumblerSrc, cleanupRumbler, tracker);
+  bindScheduledCleanup(modSrc, cleanupRumbler, tracker);
 
-  modSrc.start(start, Math.random() * 5);
+  modSrc.start(start, randomBufferOffset(buffers.pinkA, 0.5));
   modSrc.stop(start + rumblerDur + 0.12);
-  rumblerSrc.start(start, Math.random() * 8);
+  rumblerSrc.start(start, randomBufferOffset(buffers.brownA, 0.5));
   rumblerSrc.stop(start + rumblerDur + 0.12);
 
   // --- STAGE 4: Sub-Bass Foundation (Deepener) — Hard 30 Hz HPF + Few Weak-Shock Broadening ---
@@ -747,14 +790,18 @@ export function spawnThunderEvent(
   deepPeak.connect(deepLp);
   deepLp.connect(deepEnv);
   deepEnv.connect(destination);
-  deepSrc.onended = () => {
-    deepSrc.disconnect();
-    deepHp.disconnect();
-    deepPeak.disconnect();
-    deepLp.disconnect();
-    deepEnv.disconnect();
-  };
-  deepSrc.start(start, Math.random() * 9);
+  bindScheduledCleanup(
+    deepSrc,
+    () => {
+      deepSrc.disconnect();
+      deepHp.disconnect();
+      deepPeak.disconnect();
+      deepLp.disconnect();
+      deepEnv.disconnect();
+    },
+    tracker,
+  );
+  deepSrc.start(start, randomBufferOffset(buffers.brownA, 0.5));
   deepSrc.stop(start + deepDur + 0.12);
 
   return {flashStrength, start, distKm};
@@ -765,6 +812,7 @@ export function spawnSandpiperPeeps(
   ctx: AudioContext,
   destination: AudioNode,
   time: number,
+  tracker?: SporadicTracker,
 ): void {
   const pan = (Math.random() - 0.5) * 1.5;
   const distAtten = 0.4 + Math.random() * 0.28;
@@ -796,13 +844,17 @@ export function spawnSandpiperPeeps(
     osc.connect(lp);
     lp.connect(g);
     g.connect(panner);
-    osc.onended = () => {
-      osc.disconnect();
-      lp.disconnect();
-      g.disconnect();
-      pending--;
-      if (pending <= 0) panner.disconnect();
-    };
+    bindScheduledCleanup(
+      osc,
+      () => {
+        osc.disconnect();
+        lp.disconnect();
+        g.disconnect();
+        pending--;
+        if (pending <= 0) panner.disconnect();
+      },
+      tracker,
+    );
     osc.start(onset);
     osc.stop(onset + 0.14);
   }
@@ -815,6 +867,7 @@ export function spawnFallbackGullCall(
   destination: AudioNode,
   time: number,
   variant: LayerVariant,
+  tracker?: SporadicTracker,
 ): void {
   const pan = (Math.random() - 0.5) * (variant === 'c' ? 1.55 : 1.35);
   const distanceAtten =
@@ -847,13 +900,17 @@ export function spawnFallbackGullCall(
   shaper.connect(bp);
   bp.connect(g);
   g.connect(panner);
-  osc.onended = () => {
-    osc.disconnect();
-    shaper.disconnect();
-    bp.disconnect();
-    g.disconnect();
-    panner.disconnect();
-  };
+  bindScheduledCleanup(
+    osc,
+    () => {
+      osc.disconnect();
+      shaper.disconnect();
+      bp.disconnect();
+      g.disconnect();
+      panner.disconnect();
+    },
+    tracker,
+  );
   osc.start(time);
   osc.stop(time + dur + 0.04);
 }
@@ -871,6 +928,7 @@ export function spawnFoghornEvent(
   intensity: number,
   variant: LayerVariant,
   durOverride?: number,
+  tracker?: SporadicTracker,
 ): FoghornSpawnResult {
   const isSteamChime = variant === 'c' && Math.random() < 0.52;
   const dur =
@@ -950,7 +1008,8 @@ export function spawnFoghornEvent(
   driftLfo.type = 'sine';
   driftLfo.frequency.value = 1.4 + Math.random() * 1.1;
   const driftDepth = ctx.createGain();
-  driftDepth.gain.setValueAtTime(0.016, time);
+  driftDepth.gain.setValueAtTime(0, time);
+  driftDepth.gain.linearRampToValueAtTime(0.016, time + attackDur);
   driftDepth.gain.setValueAtTime(0.016, time + dur);
   driftDepth.gain.linearRampToValueAtTime(0, time + dur + Math.min(0.06, releaseDur * 0.5));
 
@@ -1038,10 +1097,14 @@ export function spawnFoghornEvent(
 
       osc.connect(og);
       og.connect(boreDrive);
-      osc.onended = () => {
-        osc.disconnect();
-        og.disconnect();
-      };
+      bindScheduledCleanup(
+        osc,
+        () => {
+          osc.disconnect();
+          og.disconnect();
+        },
+        tracker,
+      );
       osc.start(time);
       osc.stop(totalStop);
     }
@@ -1083,12 +1146,16 @@ export function spawnFoghornEvent(
     cSrc.connect(cBp);
     cBp.connect(cG);
     cG.connect(fogLp1);
-    cSrc.onended = () => {
-      cSrc.disconnect();
-      cBp.disconnect();
-      cG.disconnect();
-    };
-    cSrc.start(onset, Math.random() * 6, chuffDur + 0.04);
+    bindScheduledCleanup(
+      cSrc,
+      () => {
+        cSrc.disconnect();
+        cBp.disconnect();
+        cG.disconnect();
+      },
+      tracker,
+    );
+    cSrc.start(onset, randomBufferOffset(buffers.pinkA, chuffDur + 0.08), chuffDur + 0.04);
   };
 
   spawnChuff(time, 0.14, isSteamChime ? 0.24 : 0.16, isSteamChime ? 1450 : 950);
@@ -1097,27 +1164,31 @@ export function spawnFoghornEvent(
     spawnChuff(time + 0.04, dur + releaseDur * 0.6, 0.19, 1750);
   }
 
+  bindScheduledCleanup(
+    driftLfo,
+    () => {
+      driftLfo.disconnect();
+      driftDepth.disconnect();
+      boreDrive.disconnect();
+      shaper.disconnect();
+      hornCutoffHp.disconnect();
+      f1.disconnect();
+      f2.disconnect();
+      f3.disconnect();
+      fogLp1.disconnect();
+      fogLp2.disconnect();
+      seaBoost.disconnect();
+      envGain.disconnect();
+      panner.disconnect();
+      slapDelay.disconnect();
+      slapLp.disconnect();
+      slapGain.disconnect();
+      slapPan.disconnect();
+    },
+    tracker,
+  );
   driftLfo.start(time);
   driftLfo.stop(cleanupAt);
-  driftLfo.onended = () => {
-    driftLfo.disconnect();
-    driftDepth.disconnect();
-    boreDrive.disconnect();
-    shaper.disconnect();
-    hornCutoffHp.disconnect();
-    f1.disconnect();
-    f2.disconnect();
-    f3.disconnect();
-    fogLp1.disconnect();
-    fogLp2.disconnect();
-    seaBoost.disconnect();
-    envGain.disconnect();
-    panner.disconnect();
-    slapDelay.disconnect();
-    slapLp.disconnect();
-    slapGain.disconnect();
-    slapPan.disconnect();
-  };
 
   return {dur};
 }
@@ -1133,6 +1204,7 @@ export function spawnHarborBellFallback(
   time: number,
   intensity: number,
   variant: LayerVariant,
+  tracker?: SporadicTracker,
 ): void {
   const strikes =
     variant === 'b' ? 1 : Math.random() < 0.42 + intensity * 0.28 ? 2 : 1;
@@ -1210,13 +1282,17 @@ export function spawnHarborBellFallback(
     clapperSrc.connect(clapperBp);
     clapperBp.connect(clapperG);
     clapperG.connect(bellBus);
-    clapperSrc.onended = () => {
-      clapperSrc.disconnect();
-      clapperBp.disconnect();
-      clapperG.disconnect();
-      releaseBus();
-    };
-    clapperSrc.start(onset, Math.random() * 5, 0.04);
+    bindScheduledCleanup(
+      clapperSrc,
+      () => {
+        clapperSrc.disconnect();
+        clapperBp.disconnect();
+        clapperG.disconnect();
+        releaseBus();
+      },
+      tracker,
+    );
+    clapperSrc.start(onset, randomBufferOffset(buffers.white, 0.08), 0.04);
 
     // 2. Cast-bronze modal partials with realistic beating pairs
     for (const p of partials) {
@@ -1234,11 +1310,15 @@ export function spawnHarborBellFallback(
       gA.gain.exponentialRampToValueAtTime(0.0001, onset + decay);
       oscA.connect(gA);
       gA.connect(bellBus);
-      oscA.onended = () => {
-        oscA.disconnect();
-        gA.disconnect();
-        releaseBus();
-      };
+      bindScheduledCleanup(
+        oscA,
+        () => {
+          oscA.disconnect();
+          gA.disconnect();
+          releaseBus();
+        },
+        tracker,
+      );
       oscA.start(onset);
       oscA.stop(onset + decay + 0.08);
 
@@ -1253,11 +1333,15 @@ export function spawnHarborBellFallback(
         gB.gain.exponentialRampToValueAtTime(0.0001, onset + decay * 0.94);
         oscB.connect(gB);
         gB.connect(bellBus);
-        oscB.onended = () => {
-          oscB.disconnect();
-          gB.disconnect();
-          releaseBus();
-        };
+        bindScheduledCleanup(
+          oscB,
+          () => {
+            oscB.disconnect();
+            gB.disconnect();
+            releaseBus();
+          },
+          tracker,
+        );
         oscB.start(onset);
         oscB.stop(onset + decay + 0.08);
       }

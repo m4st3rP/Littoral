@@ -20,7 +20,7 @@ describe('Android GitHub Release version resolver', () => {
     expect(res).toEqual({
       tag: 'v1.0.0',
       versionName: '1.0.0',
-      versionCode: 10_000_009,
+      versionCode: 10_000_999,
       prerelease: false,
       shouldRelease: true,
       reason: 'auto-release',
@@ -40,7 +40,7 @@ describe('Android GitHub Release version resolver', () => {
 
     expect(res.tag).toBe('v1.0.3');
     expect(res.versionName).toBe('1.0.3');
-    expect(res.versionCode).toBe(10_000_039);
+    expect(res.versionCode).toBe(10_003_999);
     expect(res.shouldRelease).toBe(true);
   });
 
@@ -57,7 +57,7 @@ describe('Android GitHub Release version resolver', () => {
 
     expect(res.tag).toBe('v1.2.0');
     expect(res.versionName).toBe('1.2.0');
-    expect(res.versionCode).toBe(10_020_009);
+    expect(res.versionCode).toBe(10_200_999);
     expect(res.shouldRelease).toBe(true);
   });
 
@@ -98,6 +98,27 @@ describe('Android GitHub Release version resolver', () => {
     expect(res.shouldRelease).toBe(false);
   });
 
+  it('produces strictly monotonic, collision-free versionCodes across prerelease channels and multi-digit indices', () => {
+    const progression = [
+      '1.0.0',
+      '1.0.1-dev.1',
+      '1.0.1-alpha.1',
+      '1.0.1-alpha.2',
+      '1.0.1-alpha.10',
+      '1.0.1-beta.1',
+      '1.0.1-beta.10',
+      '1.0.1-rc.1',
+      '1.0.1-rc.9',
+      '1.0.1-rc.10',
+      '1.0.1',
+      '1.0.2-alpha.1',
+    ];
+    const codes = progression.map((v) => computeAndroidVersionCode(v));
+    for (let i = 1; i < codes.length; i++) {
+      expect(codes[i]).toBeGreaterThan(codes[i - 1]);
+    }
+  });
+
   it('uses the pushed tag and marks SemVer pre-releases properly on v* tag pushes', () => {
     const pre = resolveReleaseVersion({
       packageVersion: '1.0.0',
@@ -118,10 +139,32 @@ describe('Android GitHub Release version resolver', () => {
     expect(stableCode).toBeGreaterThan(pre.versionCode);
   });
 
+  it('rejects unsafe tag characters on both refs/tags/ pushes and workflow_dispatch', () => {
+    expect(() =>
+      resolveReleaseVersion({
+        packageVersion: '1.0.0',
+        existingTags: [],
+        eventName: 'push',
+        ref: 'refs/tags/v1.0.0;rm -rf /',
+        refType: 'tag',
+      }),
+    ).toThrow(/Invalid git tag/);
+
+    expect(() =>
+      resolveReleaseVersion({
+        packageVersion: '1.0.0',
+        existingTags: [],
+        eventName: 'workflow_dispatch',
+        ref: 'refs/heads/main',
+        inputTag: 'v1.0.0$(whoami)',
+      }),
+    ).toThrow(/Invalid release_tag/);
+  });
+
   it('clamps extreme SemVer components so Android versionCode never overflows 2.1B', () => {
     const maxCode = computeAndroidVersionCode('999.9999.9999');
     expect(maxCode).toBeLessThanOrEqual(2_100_000_000);
-    expect(maxCode).toBe(200 * 10_000_000 + 999 * 10_000 + 999 * 10 + 9);
+    expect(maxCode).toBe(200 * 10_000_000 + 99 * 100_000 + 99 * 1_000 + 999);
 
     const clampedMinor = computeAndroidVersionCode('1.1200.0');
     const nextMajor = computeAndroidVersionCode('2.0.0');

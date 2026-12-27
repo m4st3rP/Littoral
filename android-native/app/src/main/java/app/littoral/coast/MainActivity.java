@@ -37,6 +37,8 @@ import com.getcapacitor.BridgeActivity;
  */
 public class MainActivity extends BridgeActivity {
     private static final int REQ_POST_NOTIFICATIONS = 2042;
+    // Generous headroom beyond CoastalAudioEngine's 600ms pause fade + AudioContext.suspend()
+    private static final long BACKGROUND_PAUSE_SUSPEND_DELAY_MS = 1500L;
 
     private int currentBarColor = Color.parseColor("#08131c");
     private boolean notificationPermissionRequested = false;
@@ -64,6 +66,14 @@ public class MainActivity extends BridgeActivity {
 
         configureNonFullscreenWindow();
         setupWebViewForBackgroundAudio();
+
+        // Fresh WebView starts paused (React isPlaying=false); clear any stale notification/service state
+        LittoralMediaState.setPlaying(false);
+        try {
+            stopService(new Intent(this, LittoralMediaService.class));
+        } catch (Exception ignored) {
+            // Service may not be running
+        }
 
         LittoralMediaState.setActionListener(mediaActionListener);
     }
@@ -139,7 +149,9 @@ public class MainActivity extends BridgeActivity {
         Window window = getWindow();
         if (window == null) return;
 
-        WindowCompat.setDecorFitsSystemWindows(window, true);
+        // Consistent edge-to-edge base across Android 10-16+; manual insets on android.R.id.content
+        // apply exact systemBars + displayCutout + IME padding without double-insetting on Android 10-14.
+        WindowCompat.setDecorFitsSystemWindows(window, false);
         window.clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
         window.clearFlags(WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS);
         window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
@@ -298,7 +310,7 @@ public class MainActivity extends BridgeActivity {
                     requestNotificationPermissionIfNeeded();
                 } else if (!activityVisible) {
                     mainHandler.removeCallbacks(backgroundPauseSuspendRunnable);
-                    mainHandler.postDelayed(backgroundPauseSuspendRunnable, 650L);
+                    mainHandler.postDelayed(backgroundPauseSuspendRunnable, BACKGROUND_PAUSE_SUSPEND_DELAY_MS);
                 }
 
                 Intent serviceIntent = new Intent(MainActivity.this, LittoralMediaService.class);

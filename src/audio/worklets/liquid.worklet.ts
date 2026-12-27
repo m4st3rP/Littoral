@@ -1,4 +1,5 @@
 import {expDecayCoeff, onePoleAlpha} from '../dspMath';
+import {LIQUID_WORKLET_PARAM_DESCRIPTORS} from '../workletParams';
 
 /**
  * Typed AudioWorkletProcessor ('littoral-liquid-processor') for physically grounded liquid synthesis:
@@ -10,27 +11,9 @@ import {expDecayCoeff, onePoleAlpha} from '../dspMath';
  * - Output 5: Stereo impulsive tap excitation stream for the Farnell 5-band Wood Deck resonator bank
  */
 
-class LittoralLiquidProcessor extends AudioWorkletProcessor {
+export class LittoralLiquidProcessor extends AudioWorkletProcessor {
   static get parameterDescriptors(): AudioParamDescriptor[] {
-    return [
-      {name: 'foamEnabled', defaultValue: 0, minValue: 0, maxValue: 1, automationRate: 'k-rate'},
-      {name: 'foamDensity', defaultValue: 1850, minValue: 1200, maxValue: 3200, automationRate: 'k-rate'},
-      {name: 'waveBubbleRate', defaultValue: 0, minValue: 0, maxValue: 90, automationRate: 'k-rate'},
-      {name: 'waveBubbleGain', defaultValue: 0, minValue: 0, maxValue: 1.5, automationRate: 'k-rate'},
-      {name: 'rainEnabled', defaultValue: 0, minValue: 0, maxValue: 1, automationRate: 'k-rate'},
-      {name: 'rainVariant', defaultValue: 0, minValue: 0, maxValue: 2, automationRate: 'k-rate'},
-      {name: 'rainSparseRate', defaultValue: 220, minValue: 40, maxValue: 1200, automationRate: 'k-rate'},
-      {name: 'rainGrit', defaultValue: 0.58, minValue: 0.35, maxValue: 0.9, automationRate: 'k-rate'},
-      {name: 'rainDropRate', defaultValue: 0, minValue: 0, maxValue: 45, automationRate: 'k-rate'},
-      {name: 'rainDropIntensity', defaultValue: 0.35, minValue: 0, maxValue: 1, automationRate: 'k-rate'},
-      {name: 'rainBubbleRate', defaultValue: 0, minValue: 0, maxValue: 120, automationRate: 'k-rate'},
-      {name: 'rainBubbleGain', defaultValue: 0, minValue: 0, maxValue: 1.5, automationRate: 'k-rate'},
-      {name: 'rainIntensity', defaultValue: 0.35, minValue: 0, maxValue: 1, automationRate: 'k-rate'},
-      {name: 'puddleDropRate', defaultValue: 0, minValue: 0, maxValue: 40, automationRate: 'k-rate'},
-      {name: 'puddleVariant', defaultValue: 0, minValue: 0, maxValue: 2, automationRate: 'k-rate'},
-      {name: 'puddleIntensity', defaultValue: 0.35, minValue: 0, maxValue: 1, automationRate: 'k-rate'},
-      {name: 'windSuppress', defaultValue: 0, minValue: 0, maxValue: 1, automationRate: 'k-rate'},
-    ];
+    return LIQUID_WORKLET_PARAM_DESCRIPTORS.map((d) => ({...d}));
   }
 
   private seedL = 0x9e3779b9;
@@ -730,4 +713,6 @@ class LittoralLiquidProcessor extends AudioWorkletProcessor {
   }
 }
 
-registerProcessor('littoral-liquid-processor', LittoralLiquidProcessor);
+if (typeof registerProcessor === 'function') {
+  registerProcessor('littoral-liquid-processor', LittoralLiquidProcessor);
+}

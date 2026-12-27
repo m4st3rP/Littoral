@@ -2,6 +2,7 @@ import React, {useState} from 'react';
 import {Clock, Eye, Moon, Sun, Waves} from 'lucide-react';
 import {DriftSpeed, VisualSettings, WeatherDriftState} from '../types/soundscape';
 import {getAndroidBridge} from '../utils/androidBridge';
+import {ToggleSwitch} from './ToggleSwitch';
 
 interface SleepTimerPanelProps {
   timerRemainingSec: number | null;
@@ -50,10 +51,11 @@ export const SleepTimerPanel: React.FC<SleepTimerPanelProps> = ({
   onWakeLockToggle,
 }) => {
   const [customMinutesText, setCustomMinutesText] = useState('25');
-  const parsedCustomMinutes = Math.max(
-    1,
-    Math.min(480, Math.round(Number(customMinutesText) || 25)),
-  );
+  const trimmedCustom = customMinutesText.trim();
+  const rawCustomNum = trimmedCustom === '' ? Number.NaN : Number(trimmedCustom);
+  const parsedCustomMinutes = Number.isFinite(rawCustomNum)
+    ? Math.max(1, Math.min(480, Math.round(rawCustomNum)))
+    : 25;
   const isNativeAndroid = Boolean(getAndroidBridge()?.isNativeAndroid?.());
   const progressPct =
     timerRemainingSec !== null && timerTotalSec > 0
@@ -192,35 +194,25 @@ export const SleepTimerPanel: React.FC<SleepTimerPanelProps> = ({
               feels alive.
             </p>
           </div>
-          <button
-            type="button"
-            role="switch"
-            aria-checked={drift.enabled}
-            aria-label="Toggle Weather Drift"
-            onClick={() => onDriftChange({...drift, enabled: !drift.enabled})}
-            className="relative inline-flex h-7 w-12 shrink-0 items-center rounded-full border transition-colors cursor-pointer"
-            style={{
-              backgroundColor: drift.enabled ? 'var(--accent)' : 'rgba(255,255,255,0.08)',
-              borderColor: drift.enabled ? 'var(--accent)' : 'var(--border-subtle)',
-            }}
-          >
-            <span
-              className="inline-block h-5 w-5 rounded-full transition-transform duration-150"
-              style={{
-                backgroundColor: drift.enabled ? 'var(--accent-contrast)' : 'var(--text-muted)',
-                transform: drift.enabled ? 'translateX(23px)' : 'translateX(3px)',
-              }}
-            />
-          </button>
+          <ToggleSwitch
+            checked={drift.enabled}
+            onChange={() => onDriftChange({...drift, enabled: !drift.enabled})}
+            ariaLabel="Toggle Weather Drift"
+          />
         </div>
 
-        <div className="mt-3 grid grid-cols-3 gap-1.5 rounded-xl p-1 bg-black/20">
+        <div
+          className="mt-3 grid grid-cols-3 gap-1.5 rounded-xl p-1 bg-black/20"
+          role="group"
+          aria-label="Weather drift speed"
+        >
           {DRIFT_SPEEDS.map((opt) => {
             const active = drift.speed === opt.id;
             return (
               <button
                 key={opt.id}
                 type="button"
+                aria-pressed={active}
                 onClick={() => onDriftChange({enabled: true, speed: opt.id})}
                 className="min-h-[40px] rounded-lg text-xs font-medium transition-colors whitespace-nowrap cursor-pointer"
                 style={{
@@ -254,28 +246,11 @@ export const SleepTimerPanel: React.FC<SleepTimerPanelProps> = ({
               True-dark OLED sky with moonlit waves and rain, calm stars, and softened lightning.
             </p>
           </div>
-          <button
-            type="button"
-            role="switch"
-            aria-checked={visuals.nightMode}
-            aria-label="Toggle Night Mode Visuals"
-            onClick={() => onVisualsChange({...visuals, nightMode: !visuals.nightMode})}
-            className="relative inline-flex h-7 w-12 shrink-0 items-center rounded-full border transition-colors cursor-pointer"
-            style={{
-              backgroundColor: visuals.nightMode ? 'var(--accent)' : 'rgba(255,255,255,0.08)',
-              borderColor: visuals.nightMode ? 'var(--accent)' : 'var(--border-subtle)',
-            }}
-          >
-            <span
-              className="inline-block h-5 w-5 rounded-full transition-transform duration-150"
-              style={{
-                backgroundColor: visuals.nightMode
-                  ? 'var(--accent-contrast)'
-                  : 'var(--text-muted)',
-                transform: visuals.nightMode ? 'translateX(23px)' : 'translateX(3px)',
-              }}
-            />
-          </button>
+          <ToggleSwitch
+            checked={visuals.nightMode}
+            onChange={() => onVisualsChange({...visuals, nightMode: !visuals.nightMode})}
+            ariaLabel="Toggle Night Mode Visuals"
+          />
         </div>
 
         {/* Screen Wake Lock */}
@@ -295,27 +270,12 @@ export const SleepTimerPanel: React.FC<SleepTimerPanelProps> = ({
                   : 'Screen wake lock is not supported in this browser.'}
             </p>
           </div>
-          <button
-            type="button"
-            role="switch"
-            aria-checked={wakeLockEnabled}
+          <ToggleSwitch
+            checked={wakeLockEnabled}
+            onChange={onWakeLockToggle}
             disabled={!wakeLockSupported}
-            aria-label="Toggle Screen Wake Lock"
-            onClick={onWakeLockToggle}
-            className="relative inline-flex h-7 w-12 shrink-0 items-center rounded-full border transition-colors cursor-pointer disabled:opacity-40"
-            style={{
-              backgroundColor: wakeLockEnabled ? 'var(--accent)' : 'rgba(255,255,255,0.08)',
-              borderColor: wakeLockEnabled ? 'var(--accent)' : 'var(--border-subtle)',
-            }}
-          >
-            <span
-              className="inline-block h-5 w-5 rounded-full transition-transform duration-150"
-              style={{
-                backgroundColor: wakeLockEnabled ? 'var(--accent-contrast)' : 'var(--text-muted)',
-                transform: wakeLockEnabled ? 'translateX(23px)' : 'translateX(3px)',
-              }}
-            />
-          </button>
+            ariaLabel="Toggle Screen Wake Lock"
+          />
         </div>
       </section>
     </div>

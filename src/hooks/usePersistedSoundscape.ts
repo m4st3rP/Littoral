@@ -106,11 +106,15 @@ export function usePersistedSoundscape() {
     wakeLockEnabled,
   };
 
-  // Debounce localStorage writes during continuous slider drags + flush on pagehide
+  const dirtyRef = useRef(false);
+
+  // Debounce localStorage writes during continuous slider drags + flush on background/hide
   useEffect(() => {
+    dirtyRef.current = true;
     const save = () => {
       try {
         window.localStorage.setItem(STORAGE_KEY, JSON.stringify(latestPayloadRef.current));
+        dirtyRef.current = false;
       } catch {
         // Storage unavailable
       }
@@ -122,14 +126,25 @@ export function usePersistedSoundscape() {
 
   useEffect(() => {
     const flush = () => {
+      if (!dirtyRef.current) return;
       try {
         window.localStorage.setItem(STORAGE_KEY, JSON.stringify(latestPayloadRef.current));
+        dirtyRef.current = false;
       } catch {
         // Storage unavailable
       }
     };
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        flush();
+      }
+    };
     window.addEventListener('pagehide', flush);
-    return () => window.removeEventListener('pagehide', flush);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      window.removeEventListener('pagehide', flush);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
   }, []);
 
   return {

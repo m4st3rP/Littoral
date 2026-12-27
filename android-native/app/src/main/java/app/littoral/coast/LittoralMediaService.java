@@ -17,7 +17,9 @@ import android.media.AudioAttributes;
 import android.media.AudioFocusRequest;
 import android.media.AudioManager;
 import android.os.Build;
+import android.os.Handler;
 import android.os.IBinder;
+import android.os.Looper;
 import android.os.PowerManager;
 import android.support.v4.media.MediaMetadataCompat;
 import android.support.v4.media.session.MediaSessionCompat;
@@ -40,9 +42,12 @@ public class LittoralMediaService extends Service {
     public static final int NOTIFICATION_ID = 1042;
 
     public static final String ACTION_START = "app.littoral.coast.action.START";
+    public static final String ACTION_PREPARE_PLAY = "app.littoral.coast.action.PREPARE_PLAY";
     public static final String ACTION_UPDATE = "app.littoral.coast.action.UPDATE";
     public static final String ACTION_PAUSE_STATE = "app.littoral.coast.action.PAUSE_STATE";
     public static final String ACTION_STOP = "app.littoral.coast.action.STOP";
+
+    private static final long PREPARE_PLAY_TIMEOUT_MS = 3000L;
 
     public static final String ACTION_CTRL_PLAY_PAUSE = "app.littoral.coast.ctrl.PLAY_PAUSE";
     public static final String ACTION_CTRL_NEXT = "app.littoral.coast.ctrl.NEXT";
@@ -62,6 +67,18 @@ public class LittoralMediaService extends Service {
     private boolean noisyReceiverRegistered = false;
     private boolean pausedByTransientFocus = false;
     private boolean duckedByTransientFocus = false;
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final Runnable pendingPlayTimeoutRunnable = () -> {
+        if (!LittoralMediaState.isPlaying()) {
+            releaseWakeLock();
+            if (isForeground) {
+                ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_DETACH);
+                isForeground = false;
+            }
+            syncMediaSession(false);
+            postNotificationSafe(buildNotification(false));
+        }
+    };
 
     private final AudioManager.OnAudioFocusChangeListener focusChangeListener = focusChange -> {
         if (focusChange == AudioManager.AUDIOFOCUS_LOSS) {
@@ -158,9 +175,22 @@ public class LittoralMediaService extends Service {
                 stopServiceCleanly();
                 return START_NOT_STICKY;
 
+            case ACTION_PREPARE_PLAY: {
+                // Satisfies Android 12-16 foreground-service start exemption while waiting for JS
+                // to confirm AudioContext.resume() via updateMediaState(true, ...).
+                mainHandler.removeCallbacks(pendingPlayTimeoutRunnable);
+                if (!LittoralMediaState.isPlaying()) {
+                    syncMediaSession(false);
+                    promoteToForeground(buildNotification(false));
+                    mainHandler.postDelayed(pendingPlayTimeoutRunnable, PREPARE_PLAY_TIMEOUT_MS);
+                }
+                return START_NOT_STICKY;
+            }
+
             case ACTION_START:
             case ACTION_UPDATE:
             case ACTION_PAUSE_STATE: {
+                mainHandler.removeCallbacks(pendingPlayTimeoutRunnable);
                 if (intent.hasExtra(EXTRA_TITLE)) {
                     LittoralMediaState.setTitle(intent.getStringExtra(EXTRA_TITLE));
                 }
@@ -177,10 +207,19 @@ public class LittoralMediaService extends Service {
                 if (playing) {
                     pausedByTransientFocus = false;
                     promoteToForeground(buildNotification(true));
-                    if (requestAudioFocus()) {
+                    int focusResult = requestAudioFocus();
+                    if (focusResult == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
                         acquireWakeLock();
                     } else {
-                        pausedByTransientFocus = true;
+                        pausedByTransientFocus = (focusResult == AudioManager.AUDIOFOCUS_REQUEST_DELAYED);
+                        releaseWakeLock();
+                        LittoralMediaState.setPlaying(false);
+                        syncMediaSession(false);
+                        if (isForeground) {
+                            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_DETACH);
+                            isForeground = false;
+                        }
+                        postNotificationSafe(buildNotification(false));
                         LittoralMediaState.dispatchAction("pause");
                     }
                 } else {
@@ -344,9 +383,8 @@ public class LittoralMediaService extends Service {
         }
     }
 
-    private boolean requestAudioFocus() {
-        if (audioManager == null) return true;
-        int result;
+    private int requestAudioFocus() {
+        if (audioManager == null) return AudioManager.AUDIOFOCUS_REQUEST_GRANTED;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             if (audioFocusRequest == null) {
                 AudioAttributes attrs = new AudioAttributes.Builder()
@@ -356,19 +394,18 @@ public class LittoralMediaService extends Service {
                 audioFocusRequest = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
                         .setAudioAttributes(attrs)
                         .setOnAudioFocusChangeListener(focusChangeListener)
+                        .setAcceptsDelayedFocusGain(true)
                         .setWillPauseWhenDucked(false)
                         .build();
             }
-            result = audioManager.requestAudioFocus(audioFocusRequest);
-        } else {
-            //noinspection deprecation
-            result = audioManager.requestAudioFocus(
-                    focusChangeListener,
-                    AudioManager.STREAM_MUSIC,
-                    AudioManager.AUDIOFOCUS_GAIN
-            );
+            return audioManager.requestAudioFocus(audioFocusRequest);
         }
-        return result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED;
+        //noinspection deprecation
+        return audioManager.requestAudioFocus(
+                focusChangeListener,
+                AudioManager.STREAM_MUSIC,
+                AudioManager.AUDIOFOCUS_GAIN
+        );
     }
 
     private void abandonAudioFocus() {
@@ -424,6 +461,7 @@ public class LittoralMediaService extends Service {
     }
 
     private void stopServiceCleanly() {
+        mainHandler.removeCallbacks(pendingPlayTimeoutRunnable);
         LittoralMediaState.setPlaying(false);
         releaseWakeLock();
         abandonAudioFocus();
@@ -443,6 +481,7 @@ public class LittoralMediaService extends Service {
 
     @Override
     public void onDestroy() {
+        mainHandler.removeCallbacks(pendingPlayTimeoutRunnable);
         if (noisyReceiverRegistered) {
             try {
                 unregisterReceiver(noisyReceiver);

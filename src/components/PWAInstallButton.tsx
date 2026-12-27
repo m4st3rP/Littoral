@@ -5,7 +5,9 @@ import {usePWAInstall} from '../hooks/usePWAInstall';
 export const PWAInstallButton: React.FC = () => {
   const {isInstallable, isInstalled, isIOS, install} = usePWAInstall();
   const [showIOSGuide, setShowIOSGuide] = useState(false);
+  const triggerButtonRef = useRef<HTMLButtonElement | null>(null);
   const closeButtonRef = useRef<HTMLButtonElement | null>(null);
+  const doneButtonRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
     if (!showIOSGuide) return;
@@ -13,10 +15,31 @@ export const PWAInstallButton: React.FC = () => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setShowIOSGuide(false);
+        return;
+      }
+      if (e.key === 'Tab') {
+        const focusables = [closeButtonRef.current, doneButtonRef.current].filter(
+          (el): el is HTMLButtonElement => Boolean(el),
+        );
+        if (focusables.length === 0) return;
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        if (e.shiftKey) {
+          if (document.activeElement === first || !focusables.includes(document.activeElement as HTMLButtonElement)) {
+            e.preventDefault();
+            last.focus();
+          }
+        } else if (document.activeElement === last || !focusables.includes(document.activeElement as HTMLButtonElement)) {
+          e.preventDefault();
+          first.focus();
+        }
       }
     };
     window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      triggerButtonRef.current?.focus();
+    };
   }, [showIOSGuide]);
 
   if (isInstalled) {
@@ -28,14 +51,16 @@ export const PWAInstallButton: React.FC = () => {
       <button
         type="button"
         onClick={() => void install()}
-        className="inline-flex min-h-[40px] items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold transition-transform active:scale-[0.98] whitespace-nowrap shrink-0 cursor-pointer"
+        className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-medium transition-colors hover:bg-white/10 whitespace-nowrap shrink-0 cursor-pointer"
         style={{
-          backgroundColor: 'var(--accent)',
-          color: 'var(--accent-contrast)',
+          borderColor: 'var(--border-subtle)',
+          color: 'var(--text-primary)',
+          backgroundColor: 'var(--surface-elevated)',
         }}
       >
-        <Download className="h-4 w-4" aria-hidden="true" />
-        Install App
+        <Download className="h-3.5 w-3.5" aria-hidden="true" />
+        <span className="hidden sm:inline">Install App</span>
+        <span className="sm:hidden">Install</span>
       </button>
     );
   }
@@ -44,9 +69,10 @@ export const PWAInstallButton: React.FC = () => {
     return (
       <>
         <button
+          ref={triggerButtonRef}
           type="button"
           onClick={() => setShowIOSGuide(true)}
-          className="inline-flex min-h-[40px] items-center gap-2 rounded-xl border px-3.5 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-medium transition-colors hover:bg-white/10 whitespace-nowrap shrink-0 cursor-pointer"
           style={{
             borderColor: 'var(--border-subtle)',
             color: 'var(--text-primary)',
@@ -54,7 +80,8 @@ export const PWAInstallButton: React.FC = () => {
           }}
         >
           <Share className="h-3.5 w-3.5" aria-hidden="true" />
-          Install on iOS
+          <span className="hidden sm:inline">Install on iOS</span>
+          <span className="sm:hidden">Install</span>
         </button>
 
         {showIOSGuide && (
@@ -99,6 +126,7 @@ export const PWAInstallButton: React.FC = () => {
                 <li>3. Launch Littoral from your home screen for full-screen offline listening.</li>
               </ol>
               <button
+                ref={doneButtonRef}
                 type="button"
                 onClick={() => setShowIOSGuide(false)}
                 className="mt-5 w-full min-h-[44px] rounded-xl text-sm font-semibold transition-transform active:scale-[0.98] cursor-pointer"

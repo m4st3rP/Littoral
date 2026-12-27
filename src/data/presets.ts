@@ -400,3 +400,40 @@ export function computeMasterIntensityPct(layers: LayerMixMap): number {
   if (count === 0) return Math.round(layers.waves.intensity);
   return Math.max(0, Math.min(100, Math.round(sum / count)));
 }
+
+export function applyMasterStormSweep(prev: LayerMixMap, targetIntensity: number): LayerMixMap {
+  const clampedTarget = Math.max(0, Math.min(100, Math.round(targetIntensity)));
+  const next = cloneMix(prev);
+  const enabledIds = LAYER_ORDER.filter((id) => next[id].enabled);
+  if (enabledIds.length === 0) {
+    next.waves.enabled = true;
+    if (next.waves.level === 0) {
+      next.waves.level = 55;
+    }
+    next.waves.intensity = clampedTarget;
+    return next;
+  }
+  // Taper subtle per-layer spread smoothly to 0 near 0% and 100% endpoints
+  const spreadScale = Math.min(clampedTarget / 15, (100 - clampedTarget) / 15, 1);
+  for (const id of enabledIds) {
+    const offset =
+      id === 'waves'
+        ? 2
+        : id === 'wind'
+          ? 4
+          : id === 'rain'
+            ? 0
+            : id === 'puddles'
+              ? -2
+              : id === 'thunder'
+                ? -4
+                : id === 'gravel'
+                  ? -2
+                  : -6;
+    next[id].intensity = Math.max(
+      0,
+      Math.min(100, Math.round(clampedTarget + offset * spreadScale)),
+    );
+  }
+  return next;
+}

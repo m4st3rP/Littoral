@@ -15,7 +15,6 @@ interface RainParticle {
   y: number;
   len: number;
   speed: number;
-  bucket: 0 | 1 | 2;
 }
 
 interface StarParticle {
@@ -92,12 +91,11 @@ export const CoastalHorizonCanvas: React.FC<CoastalHorizonCanvasProps> = ({
       motionMediaQuery.addListener(handleMotionChange);
     }
 
-    const rain: RainParticle[] = Array.from({length: MAX_RAIN}, (_, idx) => ({
+    const rain: RainParticle[] = Array.from({length: MAX_RAIN}, () => ({
       x: Math.random(),
       y: Math.random(),
       len: 11 + Math.random() * 19,
       speed: 0.55 + Math.random() * 0.75,
-      bucket: (idx % 3) as 0 | 1 | 2,
     }));
 
     const stars: StarParticle[] = Array.from({length: STAR_COUNT}, () => ({
@@ -121,12 +119,38 @@ export const CoastalHorizonCanvas: React.FC<CoastalHorizonCanvasProps> = ({
     let ridgeX = new Float32Array(128);
     let ridgeY = new Float32Array(128);
 
-    // Pre-rendered offscreen cloud sprite (avoids 7 radial gradient allocations per frame)
+    // Pre-rendered offscreen cloud, lightning flash, and lighthouse glow sprites (zero per-frame gradient allocations)
     const cloudSprite = document.createElement('canvas');
     cloudSprite.width = 128;
     cloudSprite.height = 64;
     const cloudCtx = cloudSprite.getContext('2d');
     let cachedCloudColorKey = '';
+
+    const flashSprite = document.createElement('canvas');
+    flashSprite.width = 128;
+    flashSprite.height = 128;
+    const flashCtx = flashSprite.getContext('2d');
+    if (flashCtx) {
+      const fg = flashCtx.createRadialGradient(64, 64, 2, 64, 64, 64);
+      fg.addColorStop(0, 'rgba(218, 232, 255, 1)');
+      fg.addColorStop(0.55, 'rgba(154, 185, 228, 0.42)');
+      fg.addColorStop(1, 'rgba(10, 18, 28, 0)');
+      flashCtx.fillStyle = fg;
+      flashCtx.fillRect(0, 0, 128, 128);
+    }
+
+    const lighthouseSprite = document.createElement('canvas');
+    lighthouseSprite.width = 128;
+    lighthouseSprite.height = 128;
+    const lhCtx = lighthouseSprite.getContext('2d');
+    if (lhCtx) {
+      const lg = lhCtx.createRadialGradient(64, 64, 1, 64, 64, 64);
+      lg.addColorStop(0, 'rgba(248, 206, 136, 1)');
+      lg.addColorStop(0.26, 'rgba(224, 164, 88, 0.35)');
+      lg.addColorStop(1, 'rgba(224, 164, 88, 0)');
+      lhCtx.fillStyle = lg;
+      lhCtx.fillRect(0, 0, 128, 128);
+    }
 
     const updateCloudSprite = (r: number, g: number, b: number) => {
       if (!cloudCtx) return;
@@ -322,22 +346,16 @@ export const CoastalHorizonCanvas: React.FC<CoastalHorizonCanvasProps> = ({
       }
 
       // 3. Sheet lightning horizon flash coupled to thunder events (softened in Night Mode)
-      const flash = s.telemetry.lightningFlash * (1 - smoothNight * 0.58);
+      const flash = s.isPlaying ? s.telemetry.lightningFlash * (1 - smoothNight * 0.58) : 0;
       if (flash > 0.015) {
-        const flashGrad = ctx.createRadialGradient(
-          w * 0.38,
-          horizonY * 0.78,
-          10,
-          w * 0.38,
-          horizonY * 0.78,
-          w * 0.7,
-        );
         const fAlpha = Math.min(0.46, flash * 0.42);
-        flashGrad.addColorStop(0, `rgba(218, 232, 255, ${fAlpha.toFixed(3)})`);
-        flashGrad.addColorStop(0.55, `rgba(154, 185, 228, ${(fAlpha * 0.42).toFixed(3)})`);
-        flashGrad.addColorStop(1, 'rgba(10, 18, 28, 0)');
-        ctx.fillStyle = flashGrad;
-        ctx.fillRect(0, 0, w, horizonY + 12);
+        const fx = w * 0.38;
+        const fy = horizonY * 0.78;
+        const fr = w * 0.7;
+        const prevFlashAlpha = ctx.globalAlpha;
+        ctx.globalAlpha = fAlpha;
+        ctx.drawImage(flashSprite, fx - fr, fy - fr, fr * 2, fr * 2);
+        ctx.globalAlpha = prevFlashAlpha;
       }
 
       // 4. Drifting coastal cloud & mist bands (reuses pre-rendered offscreen sprite)
@@ -372,12 +390,11 @@ export const CoastalHorizonCanvas: React.FC<CoastalHorizonCanvasProps> = ({
         if (beamAlpha > 0.005) {
           const lx = w * 0.14;
           const ly = horizonY - 5;
-          const lg = ctx.createRadialGradient(lx, ly, 1, lx, ly, w * 0.24);
-          lg.addColorStop(0, `rgba(248, 206, 136, ${(beamAlpha * 1.45).toFixed(3)})`);
-          lg.addColorStop(0.26, `rgba(224, 164, 88, ${(beamAlpha * 0.5).toFixed(3)})`);
-          lg.addColorStop(1, 'rgba(224, 164, 88, 0)');
-          ctx.fillStyle = lg;
-          ctx.fillRect(0, horizonY - 70, w * 0.45, 90);
+          const lr = w * 0.24;
+          const prevLhAlpha = ctx.globalAlpha;
+          ctx.globalAlpha = Math.min(1, beamAlpha * 1.45);
+          ctx.drawImage(lighthouseSprite, lx - lr, ly - lr, lr * 2, lr * 2);
+          ctx.globalAlpha = prevLhAlpha;
         }
       }
 
@@ -590,6 +607,7 @@ export const CoastalHorizonCanvas: React.FC<CoastalHorizonCanvasProps> = ({
   return (
     <canvas
       ref={canvasRef}
+      role="img"
       aria-label="Adaptive coastal sky and ocean horizon"
       className={`block w-full h-full ${className}`}
     />

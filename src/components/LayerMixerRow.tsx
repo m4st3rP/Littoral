@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import {getIntensityLabel, LAYER_DESCRIPTORS} from '../data/presets';
 import {LayerConfig, LayerVariant, SoundLayerId} from '../types/soundscape';
+import {ToggleSwitch} from './ToggleSwitch';
 
 interface LayerMixerRowProps {
   id: SoundLayerId;
@@ -75,12 +76,9 @@ export const LayerMixerRow: React.FC<LayerMixerRowProps> = React.memo(({
       {/* Header Row */}
       <div className="flex items-center justify-between gap-3">
         <div className="flex items-center gap-3.5 min-w-0">
-          <button
-            type="button"
-            onClick={() => onToggle(id)}
-            aria-pressed={config.enabled}
-            aria-label={`Toggle ${descriptor.name}`}
-            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border transition-colors cursor-pointer"
+          <div
+            aria-hidden="true"
+            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border transition-colors"
             style={{
               backgroundColor: config.enabled ? 'var(--accent-soft)' : 'transparent',
               borderColor: config.enabled ? 'var(--accent)' : 'var(--border-subtle)',
@@ -88,7 +86,7 @@ export const LayerMixerRow: React.FC<LayerMixerRowProps> = React.memo(({
             }}
           >
             <Icon className="h-5 w-5" />
-          </button>
+          </div>
 
           <div className="min-w-0">
             <div className="flex items-baseline gap-2.5 flex-wrap">
@@ -124,26 +122,11 @@ export const LayerMixerRow: React.FC<LayerMixerRowProps> = React.memo(({
             </button>
           )}
 
-          <button
-            type="button"
-            role="switch"
-            aria-checked={config.enabled}
-            aria-label={`${descriptor.name} ${config.enabled ? 'on' : 'off'}`}
-            onClick={() => onToggle(id)}
-            className="relative inline-flex h-7 w-12 shrink-0 items-center rounded-full border transition-colors cursor-pointer"
-            style={{
-              backgroundColor: config.enabled ? 'var(--accent)' : 'rgba(255,255,255,0.08)',
-              borderColor: config.enabled ? 'var(--accent)' : 'var(--border-subtle)',
-            }}
-          >
-            <span
-              className="inline-block h-5 w-5 rounded-full transition-transform duration-150"
-              style={{
-                backgroundColor: config.enabled ? 'var(--accent-contrast)' : 'var(--text-muted)',
-                transform: config.enabled ? 'translateX(23px)' : 'translateX(3px)',
-              }}
-            />
-          </button>
+          <ToggleSwitch
+            checked={config.enabled}
+            onChange={() => onToggle(id)}
+            ariaLabel={`${descriptor.name} ${config.enabled ? 'on' : 'off'}`}
+          />
         </div>
       </div>
 

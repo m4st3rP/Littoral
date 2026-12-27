@@ -1,5 +1,9 @@
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {CoastalAudioEngine} from '../audio/CoastalAudioEngine';
+import {
+  ACTORS_WORKLET_PARAM_DESCRIPTORS,
+  LIQUID_WORKLET_PARAM_DESCRIPTORS,
+} from '../audio/workletParams';
 import {BUILT_IN_PRESETS, cloneMix} from '../data/presets';
 
 interface ParamCall {
@@ -29,6 +33,10 @@ class MockAudioParam {
   }
   cancelScheduledValues(t: number) {
     this.calls.push({method: 'cancelScheduledValues', args: [t]});
+  }
+  cancelAndHoldAtTime(t: number) {
+    this.calls.push({method: 'cancelAndHoldAtTime', args: [t]});
+    return this;
   }
 }
 
@@ -68,8 +76,23 @@ class MockBufferSourceNode extends MockAudioNode {
   buffer: unknown = null;
   loop = false;
   playbackRate = new MockAudioParam();
+  onended: (() => void) | null = null;
   start = vi.fn();
   stop = vi.fn();
+}
+
+class MockOscillatorNode extends MockAudioNode {
+  type = 'sine';
+  frequency = new MockAudioParam();
+  detune = new MockAudioParam();
+  onended: (() => void) | null = null;
+  start = vi.fn();
+  stop = vi.fn();
+}
+
+class MockWaveShaperNode extends MockAudioNode {
+  curve: Float32Array | null = null;
+  oversample = 'none';
 }
 
 class MockAudioBuffer {
@@ -86,9 +109,26 @@ class MockAudioBuffer {
   }
 }
 
+class StrictParamMap extends Map<string, MockAudioParam> {
+  constructor(
+    private readonly workletName: string,
+    private readonly unknownLookups: string[],
+  ) {
+    super();
+  }
+
+  override get(key: string): MockAudioParam | undefined {
+    const val = super.get(key);
+    if (val === undefined) {
+      this.unknownLookups.push(`${this.workletName}:${key}`);
+    }
+    return val;
+  }
+}
+
 class MockAudioWorkletNode extends MockAudioNode {
   public name: string;
-  public parameters = new Map<string, MockAudioParam>();
+  public parameters: StrictParamMap;
   public port = {
     postMessage: vi.fn(),
   };
@@ -96,47 +136,17 @@ class MockAudioWorkletNode extends MockAudioNode {
   constructor(_ctx: unknown, name: string) {
     super();
     this.name = name;
-    const paramNames =
-      name === 'littoral-liquid-processor'
-        ? [
-            'foamEnabled',
-            'foamDensity',
-            'foamCrack',
-            'foamBrightness',
-            'rainEnabled',
-            'rainVariant',
-            'rainDensity',
-            'rainBrightness',
-            'rainDropRate',
-            'rainDropIntensity',
-            'waveBubbleRate',
-            'waveIntensity',
-            'puddleRate',
-            'puddleDropRate',
-            'puddleVariant',
-            'puddleIntensity',
-          ]
-        : [
-            'windEnabled',
-            'windSpeed',
-            'windVariant',
-            'windGustiness',
-            'windSwellMod',
-            'gravelEnabled',
-            'gravelIntensity',
-            'gravelVariant',
-            'gravelWaveEnergy',
-            'gravelBackwash',
-            'bellEnabled',
-            'bellStrikeRate',
-            'bellIntensity',
-            'bellWavePhase',
-            'bellWaveEnergy',
-            'birdsEnabled',
-          ];
+    this.parameters = new StrictParamMap(name, unknownWorkletParamLookups);
 
-    for (const p of paramNames) {
-      this.parameters.set(p, new MockAudioParam());
+    const descriptors =
+      name === 'littoral-liquid-processor'
+        ? LIQUID_WORKLET_PARAM_DESCRIPTORS
+        : ACTORS_WORKLET_PARAM_DESCRIPTORS;
+
+    for (const desc of descriptors) {
+      const param = new MockAudioParam();
+      param.value = desc.defaultValue;
+      this.parameters.set(desc.name, param);
     }
     createdWorklets.push(this);
   }
@@ -144,6 +154,8 @@ class MockAudioWorkletNode extends MockAudioNode {
 
 let createdWorklets: MockAudioWorkletNode[] = [];
 let createdContexts: MockAudioContext[] = [];
+let unknownWorkletParamLookups: string[] = [];
+let schedulerCallback: (() => void) | null = null;
 let suspendResumeGate: (() => void) | null = null;
 
 class MockAudioContext {
@@ -153,6 +165,7 @@ class MockAudioContext {
   public destination = new MockAudioNode();
   public gains: MockGainNode[] = [];
   public sources: MockBufferSourceNode[] = [];
+  public oscillators: MockOscillatorNode[] = [];
   public audioWorklet = {
     addModule: vi.fn(async () => {
       if (suspendResumeGate) {
@@ -198,6 +211,14 @@ class MockAudioContext {
   createConvolver() {
     return new MockConvolverNode();
   }
+  createWaveShaper() {
+    return new MockWaveShaperNode();
+  }
+  createOscillator() {
+    const o = new MockOscillatorNode();
+    this.oscillators.push(o);
+    return o;
+  }
   createBufferSource() {
     const s = new MockBufferSourceNode();
     this.sources.push(s);
@@ -215,12 +236,19 @@ describe('CoastalAudioEngine lifecycle and DSP control invariants', () => {
   beforeEach(() => {
     createdWorklets = [];
     createdContexts = [];
+    unknownWorkletParamLookups = [];
+    schedulerCallback = null;
     suspendResumeGate = null;
 
     globalThis.window = {
       AudioContext: MockAudioContext,
-      setInterval: vi.fn(() => 42),
-      clearInterval: vi.fn(),
+      setInterval: vi.fn((cb: () => void) => {
+        schedulerCallback = cb;
+        return 42;
+      }),
+      clearInterval: vi.fn(() => {
+        schedulerCallback = null;
+      }),
       setTimeout: globalThis.setTimeout,
       clearTimeout: globalThis.clearTimeout,
     } as unknown as Window & typeof globalThis;
@@ -241,7 +269,7 @@ describe('CoastalAudioEngine lifecycle and DSP control invariants', () => {
     }
   });
 
-  it('starts cleanly, deduplicates stepped AudioWorklet params, and handles master volume + ducking', async () => {
+  it('starts cleanly, uses only canonical AudioWorklet params, deduplicates stepped writes, and handles volume/ducking', async () => {
     const mix = cloneMix(BUILT_IN_PRESETS[0].layers);
     const engine = new CoastalAudioEngine(mix);
 
@@ -251,18 +279,28 @@ describe('CoastalAudioEngine lifecycle and DSP control invariants', () => {
     expect(createdContexts).toHaveLength(1);
     expect(createdWorklets).toHaveLength(2);
 
+    // Run a few scheduler ticks to exercise worklet param routing
     const ctx = createdContexts[0];
+    for (let i = 0; i < 5; i++) {
+      ctx.currentTime += 0.12;
+      schedulerCallback?.();
+    }
+    expect(unknownWorkletParamLookups).toEqual([]);
+
     // Graph order in buildGraph(): gains[0]=duckGain, gains[1]=fadeGain, gains[2]=masterGain
     const duckGain = ctx.gains[0];
     const masterGain = ctx.gains[2];
 
-    // Changing master volume cancels any active start() linearRamp before smoothing
+    // Changing master volume cancels/holds any active start() linearRamp before smoothing
     engine.setMasterVolume(0.55);
     const masterMethods = masterGain.gain.calls.map((c) => c.method);
-    const lastCancelIdx = masterMethods.lastIndexOf('cancelScheduledValues');
+    const lastHoldIdx = Math.max(
+      masterMethods.lastIndexOf('cancelAndHoldAtTime'),
+      masterMethods.lastIndexOf('cancelScheduledValues'),
+    );
     const lastTargetIdx = masterMethods.lastIndexOf('setTargetAtTime');
-    expect(lastCancelIdx).toBeGreaterThan(-1);
-    expect(lastTargetIdx).toBeGreaterThan(lastCancelIdx);
+    expect(lastHoldIdx).toBeGreaterThan(-1);
+    expect(lastTargetIdx).toBeGreaterThan(lastHoldIdx);
     expect(masterGain.gain.value).toBeCloseTo(0.55, 4);
 
     // Audio focus ducking clamps and targets duckGain
@@ -285,20 +323,53 @@ describe('CoastalAudioEngine lifecycle and DSP control invariants', () => {
     engine.setMix(updated, 0.12);
     expect(rainVariantParam.calls.length).toBe(callsBefore + 1);
 
-    // Pause posts clearQueue to actorsWorklet and suspends context
+    // Pause resets transient telemetry, posts clearQueue to actorsWorklet, and suspends context
+    engine.telemetry.lightningFlash = 0.85;
     const actors = createdWorklets.find((w) => w.name === 'littoral-actors-processor')!;
     await engine.pause();
     expect(engine.getIsRunning()).toBe(false);
+    expect(engine.telemetry.lightningFlash).toBe(0);
     expect(actors.port.postMessage).toHaveBeenCalledWith({type: 'clearQueue'});
     expect(ctx.suspend).toHaveBeenCalled();
 
-    // Dispose stops looping sources and closes context cleanly
+    // Dispose stops looping sources, closes context cleanly, and is idempotent
     engine.dispose();
-    expect(ctx.close).toHaveBeenCalled();
+    engine.dispose();
+    expect(ctx.close).toHaveBeenCalledTimes(1);
     expect(ctx.sources.length).toBeGreaterThan(0);
     for (const src of ctx.sources) {
       expect(src.stop).toHaveBeenCalled();
     }
+    expect(unknownWorkletParamLookups).toEqual([]);
+  });
+
+  it('skips wave spawning and zeroes wave worklet parameters when waves are muted', async () => {
+    const mix = cloneMix(BUILT_IN_PRESETS[0].layers);
+    mix.waves.enabled = false;
+    mix.waves.level = 0;
+
+    const engine = new CoastalAudioEngine(mix);
+    await engine.start();
+
+    const ctx = createdContexts[0];
+    const liquid = createdWorklets.find((w) => w.name === 'littoral-liquid-processor')!;
+    const sourcesBefore = ctx.sources.length;
+
+    // Advance well past normal wave periods
+    for (let i = 0; i < 30; i++) {
+      ctx.currentTime += 0.5;
+      schedulerCallback?.();
+    }
+
+    expect(liquid.parameters.get('foamEnabled')!.value).toBe(0);
+    expect(liquid.parameters.get('waveBubbleGain')!.value).toBe(0);
+    expect(liquid.parameters.get('waveBubbleRate')!.value).toBe(0);
+    expect(engine.telemetry.waveEnergy).toBe(0);
+    expect(engine.telemetry.backwashEnergy).toBe(0);
+    expect(ctx.sources.length).toBe(sourcesBefore);
+    expect(unknownWorkletParamLookups).toEqual([]);
+
+    engine.dispose();
   });
 
   it('aborts startup cleanly and returns false when pause() interrupts start()', async () => {

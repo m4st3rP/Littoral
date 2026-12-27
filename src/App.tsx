@@ -22,6 +22,7 @@ import {PresetsPanel} from './components/PresetsPanel';
 import {PWAInstallButton} from './components/PWAInstallButton';
 import {SleepTimerPanel} from './components/SleepTimerPanel';
 import {
+  applyMasterStormSweep,
   BUILT_IN_PRESETS,
   cloneMix,
   computeMasterIntensityPct,
@@ -34,7 +35,6 @@ import {useAdaptiveTheme} from './hooks/useAdaptiveTheme';
 import {useIsDesktop} from './hooks/useIsDesktop';
 import {useMediaSessionAndWakeLock} from './hooks/useMediaSessionAndWakeLock';
 import {usePersistedSoundscape} from './hooks/usePersistedSoundscape';
-import {usePWAInstall} from './hooks/usePWAInstall';
 import {useSleepTimer} from './hooks/useSleepTimer';
 import {useWeatherDrift} from './hooks/useWeatherDrift';
 import {CoastalPreset, LayerVariant, MobileTab, SoundLayerId} from './types/soundscape';
@@ -82,9 +82,6 @@ export default function App() {
   const [engine] = useState(() => new CoastalAudioEngine(initial.layers));
   const nextMixTauRef = useRef<number>(0.25);
 
-  const layersRef = useRef(layers);
-  layersRef.current = layers;
-
   const toastTimeoutRef = useRef<number | null>(null);
   const auditionTimeoutRef = useRef<number | null>(null);
 
@@ -118,12 +115,13 @@ export default function App() {
 
   const stormIndex = useMemo(() => computeStormIndex(effectiveLayers), [effectiveLayers]);
   const stormPct = Math.round(stormIndex * 100);
-  const masterIntensityPct = useMemo(
+  const baseMasterIntensityPct = useMemo(() => computeMasterIntensityPct(layers), [layers]);
+  const effectiveMasterIntensityPct = useMemo(
     () => computeMasterIntensityPct(effectiveLayers),
     [effectiveLayers],
   );
   const weatherBand = getWeatherBand(stormPct);
-  const masterIntensityBand = getWeatherBand(masterIntensityPct);
+  const masterIntensityBand = getWeatherBand(effectiveMasterIntensityPct);
 
   const allPresets = useMemo(
     () => [...customPresets, ...BUILT_IN_PRESETS],
@@ -134,9 +132,6 @@ export default function App() {
     const found = allPresets.find((p) => p.id === activePresetId);
     return found ? found.name : 'Custom Shoreline';
   }, [allPresets, activePresetId]);
-
-  const {isInstallable, isInstalled, isIOS} = usePWAInstall();
-  const hasNativeInstallButton = !isInstalled && (isInstallable || isIOS);
 
   // Sync adaptive sky & OLED Night Mode CSS variables + deduplicated Android bar tint
   useAdaptiveTheme(stormIndex, visuals.nightMode);
@@ -263,14 +258,16 @@ export default function App() {
   const handleVariantChange = useCallback(
     (id: SoundLayerId, variant: LayerVariant) => {
       setActivePresetId(null);
-      const next = cloneMix(layersRef.current);
-      next[id].variant = variant;
-      if (!next[id].enabled) {
-        next[id].enabled = true;
-        if (next[id].level === 0) next[id].level = 55;
-      }
       nextMixTauRef.current = 0.16;
-      setLayers(next);
+      setLayers((prev) => {
+        const next = cloneMix(prev);
+        next[id].variant = variant;
+        if (!next[id].enabled) {
+          next[id].enabled = true;
+          if (next[id].level === 0) next[id].level = 55;
+        }
+        return next;
+      });
 
       const label = LAYER_DESCRIPTORS[id].variants[variant].label;
       showToast(`${LAYER_DESCRIPTORS[id].name}: ${label}`);
@@ -299,38 +296,7 @@ export default function App() {
   const handleMasterStormSweep = useCallback(
     (targetIntensity: number) => {
       setActivePresetId(null);
-      setLayers((prev) => {
-        const next = cloneMix(prev);
-        const enabledIds = LAYER_ORDER.filter((id) => next[id].enabled);
-        if (enabledIds.length === 0) {
-          next.waves.enabled = true;
-          next.waves.intensity = targetIntensity;
-          return next;
-        }
-        // Taper subtle per-layer spread smoothly to 0 near 0% and 100% endpoints
-        const spreadScale = Math.min(targetIntensity / 15, (100 - targetIntensity) / 15, 1);
-        for (const id of enabledIds) {
-          const offset =
-            id === 'waves'
-              ? 2
-              : id === 'wind'
-                ? 4
-                : id === 'rain'
-                  ? 0
-                  : id === 'puddles'
-                    ? -2
-                    : id === 'thunder'
-                      ? -4
-                      : id === 'gravel'
-                        ? -2
-                        : -6;
-          next[id].intensity = Math.max(
-            0,
-            Math.min(100, Math.round(targetIntensity + offset * spreadScale)),
-          );
-        }
-        return next;
-      });
+      setLayers((prev) => applyMasterStormSweep(prev, targetIntensity));
     },
     [setActivePresetId, setLayers],
   );
@@ -416,6 +382,51 @@ export default function App() {
     document.getElementById('utility-deck')?.scrollIntoView({behavior: 'smooth', block: 'nearest'});
   };
 
+  const renderUtilityPanel = (
+    tab: 'presets' | 'timer' | 'android',
+    closeMobileOnPresetSelect = false,
+  ) => {
+    if (tab === 'presets') {
+      return (
+        <PresetsPanel
+          builtInPresets={BUILT_IN_PRESETS}
+          customPresets={customPresets}
+          activePresetId={activePresetId}
+          onSelectPreset={(preset) => {
+            handleSelectPreset(preset);
+            if (closeMobileOnPresetSelect) setMobileTab('mixer');
+          }}
+          onSaveCustomPreset={handleSaveCustomPreset}
+          onDeleteCustomPreset={handleDeleteCustomPreset}
+        />
+      );
+    }
+    if (tab === 'timer') {
+      return (
+        <SleepTimerPanel
+          timerRemainingSec={timerRemainingSec}
+          timerTotalSec={timerTotalSec}
+          isFadingOut={isFadingOut}
+          onStartTimer={handleStartTimer}
+          onExtendTimer={handleExtendTimer}
+          onCancelTimer={handleCancelTimer}
+          drift={drift}
+          onDriftChange={setDrift}
+          visuals={visuals}
+          onVisualsChange={setVisuals}
+          wakeLockEnabled={wakeLockEnabled}
+          wakeLockSupported={wakeLockSupported}
+          wakeLockActive={wakeLockActive}
+          onWakeLockToggle={() => setWakeLockEnabled((v) => !v)}
+        />
+      );
+    }
+    if (!isNativeAndroid && tab === 'android') {
+      return <AndroidApkPanel />;
+    }
+    return null;
+  };
+
   return (
     <div className="coastal-backdrop min-h-screen flex flex-col">
       {/* Top Bar: strict 3-zone single-row contract */}
@@ -488,33 +499,31 @@ export default function App() {
             )}
           </nav>
 
-          {/* Zone 3: Single primary action */}
-          <div className="flex items-center shrink-0">
-            {hasNativeInstallButton ? (
-              <PWAInstallButton />
-            ) : (
-              <button
-                type="button"
-                onClick={togglePlay}
-                className="inline-flex min-h-[40px] items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold transition-transform active:scale-[0.98] whitespace-nowrap shrink-0 cursor-pointer"
-                style={{
-                  backgroundColor: 'var(--accent)',
-                  color: 'var(--accent-contrast)',
-                }}
-              >
-                {isPlaying ? (
-                  <>
-                    <Pause className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
-                    Pause
-                  </>
-                ) : (
-                  <>
-                    <Play className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
-                    Listen
-                  </>
-                )}
-              </button>
-            )}
+          {/* Zone 3: Persistent Play/Pause primary action + optional PWA install */}
+          <div className="flex items-center gap-2 shrink-0">
+            <PWAInstallButton />
+            <button
+              type="button"
+              onClick={togglePlay}
+              aria-label={isPlaying ? 'Pause coastal soundscape' : 'Play coastal soundscape'}
+              className="inline-flex min-h-[40px] items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold transition-transform active:scale-[0.98] whitespace-nowrap shrink-0 cursor-pointer"
+              style={{
+                backgroundColor: 'var(--accent)',
+                color: 'var(--accent-contrast)',
+              }}
+            >
+              {isPlaying ? (
+                <>
+                  <Pause className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
+                  Pause
+                </>
+              ) : (
+                <>
+                  <Play className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
+                  Listen
+                </>
+              )}
+            </button>
           </div>
         </div>
       </header>
@@ -655,7 +664,12 @@ export default function App() {
                         Coast Intensity (All Active Layers)
                       </label>
                       <span className="font-mono-data" style={{color: 'var(--accent)'}}>
-                        {masterIntensityBand} · {masterIntensityPct}%
+                        {masterIntensityBand} · {effectiveMasterIntensityPct}%
+                        {drift.enabled &&
+                        isPlaying &&
+                        effectiveMasterIntensityPct !== baseMasterIntensityPct
+                          ? ' ~'
+                          : ''}
                       </span>
                     </div>
                     <input
@@ -664,10 +678,10 @@ export default function App() {
                       min={0}
                       max={100}
                       step={1}
-                      value={masterIntensityPct}
+                      value={baseMasterIntensityPct}
                       onChange={(e) => handleMasterStormSweep(Number(e.target.value))}
                       className="coastal-slider"
-                      style={{'--slider-pct': `${masterIntensityPct}%`} as React.CSSProperties}
+                      style={{'--slider-pct': `${baseMasterIntensityPct}%`} as React.CSSProperties}
                     />
                     <div
                       className="flex items-center justify-between text-[11px] -mt-2"
@@ -715,10 +729,16 @@ export default function App() {
             {isDesktop && (
               <section id="utility-deck" className="surface-panel rounded-3xl p-6">
                 <div
+                  role="tablist"
+                  aria-label="Studio tools"
                   className={`grid ${isNativeAndroid ? 'grid-cols-2' : 'grid-cols-3'} gap-1.5 rounded-xl p-1 bg-black/20 mb-6`}
                 >
                   <button
                     type="button"
+                    role="tab"
+                    id="utility-tab-presets"
+                    aria-selected={desktopUtilityTab === 'presets'}
+                    aria-controls="utility-tabpanel"
                     onClick={() => setDesktopUtilityTab('presets')}
                     className="min-h-[40px] rounded-lg text-xs font-medium transition-colors whitespace-nowrap cursor-pointer"
                     style={{
@@ -732,6 +752,10 @@ export default function App() {
                   </button>
                   <button
                     type="button"
+                    role="tab"
+                    id="utility-tab-timer"
+                    aria-selected={desktopUtilityTab === 'timer'}
+                    aria-controls="utility-tabpanel"
                     onClick={() => setDesktopUtilityTab('timer')}
                     className="min-h-[40px] rounded-lg text-xs font-medium transition-colors whitespace-nowrap cursor-pointer"
                     style={{
@@ -746,11 +770,17 @@ export default function App() {
                   {!isNativeAndroid && (
                     <button
                       type="button"
+                      role="tab"
+                      id="utility-tab-android"
+                      aria-selected={desktopUtilityTab === 'android'}
+                      aria-controls="utility-tabpanel"
                       onClick={() => setDesktopUtilityTab('android')}
                       className="min-h-[40px] rounded-lg text-xs font-medium transition-colors whitespace-nowrap cursor-pointer"
                       style={{
                         backgroundColor:
-                          desktopUtilityTab === 'android' ? 'var(--surface-elevated)' : 'transparent',
+                          desktopUtilityTab === 'android'
+                            ? 'var(--surface-elevated)'
+                            : 'transparent',
                         color:
                           desktopUtilityTab === 'android' ? 'var(--accent)' : 'var(--text-muted)',
                       }}
@@ -760,37 +790,13 @@ export default function App() {
                   )}
                 </div>
 
-                {desktopUtilityTab === 'presets' && (
-                  <PresetsPanel
-                    builtInPresets={BUILT_IN_PRESETS}
-                    customPresets={customPresets}
-                    activePresetId={activePresetId}
-                    onSelectPreset={handleSelectPreset}
-                    onSaveCustomPreset={handleSaveCustomPreset}
-                    onDeleteCustomPreset={handleDeleteCustomPreset}
-                  />
-                )}
-
-                {desktopUtilityTab === 'timer' && (
-                  <SleepTimerPanel
-                    timerRemainingSec={timerRemainingSec}
-                    timerTotalSec={timerTotalSec}
-                    isFadingOut={isFadingOut}
-                    onStartTimer={handleStartTimer}
-                    onExtendTimer={handleExtendTimer}
-                    onCancelTimer={handleCancelTimer}
-                    drift={drift}
-                    onDriftChange={setDrift}
-                    visuals={visuals}
-                    onVisualsChange={setVisuals}
-                    wakeLockEnabled={wakeLockEnabled}
-                    wakeLockSupported={wakeLockSupported}
-                    wakeLockActive={wakeLockActive}
-                    onWakeLockToggle={() => setWakeLockEnabled((v) => !v)}
-                  />
-                )}
-
-                {!isNativeAndroid && desktopUtilityTab === 'android' && <AndroidApkPanel />}
+                <div
+                  id="utility-tabpanel"
+                  role="tabpanel"
+                  aria-labelledby={`utility-tab-${desktopUtilityTab}`}
+                >
+                  {renderUtilityPanel(desktopUtilityTab)}
+                </div>
               </section>
             )}
           </div>
@@ -851,46 +857,9 @@ export default function App() {
             </section>
 
             {/* Mobile-Only Tab Panels (mounted only on < lg viewports) */}
-            {!isDesktop && mobileTab === 'presets' && (
+            {!isDesktop && mobileTab !== 'mixer' && (
               <section className="surface-panel rounded-3xl p-5">
-                <PresetsPanel
-                  builtInPresets={BUILT_IN_PRESETS}
-                  customPresets={customPresets}
-                  activePresetId={activePresetId}
-                  onSelectPreset={(preset) => {
-                    handleSelectPreset(preset);
-                    setMobileTab('mixer');
-                  }}
-                  onSaveCustomPreset={handleSaveCustomPreset}
-                  onDeleteCustomPreset={handleDeleteCustomPreset}
-                />
-              </section>
-            )}
-
-            {!isDesktop && mobileTab === 'timer' && (
-              <section className="surface-panel rounded-3xl p-5">
-                <SleepTimerPanel
-                  timerRemainingSec={timerRemainingSec}
-                  timerTotalSec={timerTotalSec}
-                  isFadingOut={isFadingOut}
-                  onStartTimer={handleStartTimer}
-                  onExtendTimer={handleExtendTimer}
-                  onCancelTimer={handleCancelTimer}
-                  drift={drift}
-                  onDriftChange={setDrift}
-                  visuals={visuals}
-                  onVisualsChange={setVisuals}
-                  wakeLockEnabled={wakeLockEnabled}
-                  wakeLockSupported={wakeLockSupported}
-                  wakeLockActive={wakeLockActive}
-                  onWakeLockToggle={() => setWakeLockEnabled((v) => !v)}
-                />
-              </section>
-            )}
-
-            {!isDesktop && !isNativeAndroid && mobileTab === 'android' && (
-              <section className="surface-panel rounded-3xl p-5">
-                <AndroidApkPanel />
+                {renderUtilityPanel(mobileTab, true)}
               </section>
             )}
           </div>
@@ -923,6 +892,7 @@ export default function App() {
               <button
                 key={item.id}
                 type="button"
+                aria-current={active ? 'page' : undefined}
                 onClick={() => setMobileTab(item.id)}
                 className="flex min-h-[48px] flex-col items-center justify-center gap-1 transition-colors cursor-pointer"
                 style={{color: active ? 'var(--accent)' : 'var(--text-muted)'}}

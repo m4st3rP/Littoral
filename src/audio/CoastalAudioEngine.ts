@@ -1,6 +1,8 @@
 import {AudioTelemetry, LayerMixMap, LayerVariant, SoundLayerId} from '../types/soundscape';
 import {AudioBufferBank, buildAudioBuffers} from './buffers';
+import {scheduleCoastalGullPhrase} from './gullChoreography';
 import {
+  SporadicTracker,
   WaveEventState,
   spawnFallbackGullCall,
   spawnFoghornEvent,
@@ -12,6 +14,7 @@ import {
   spawnSandpiperPeeps,
   spawnThunderEvent,
 } from './sporadicSynths';
+import {ActorsWorkletParamName, LiquidWorkletParamName} from './workletParams';
 import liquidWorkletUrl from './worklets/liquid.worklet.ts?worker&url';
 import coastalActorsWorkletUrl from './worklets/coastalActors.worklet.ts?worker&url';
 
@@ -99,6 +102,25 @@ export class CoastalAudioEngine {
   private foghornOutGain: GainNode | null = null;
 
   private activeSources: AudioBufferSourceNode[] = [];
+  private activeSporadicCleanups = new Map<AudioScheduledSourceNode, () => void>();
+  private readonly sporadicTracker: SporadicTracker = {
+    track: (source, onEnded) => {
+      let cleaned = false;
+      const cleanup = () => {
+        if (cleaned) return;
+        cleaned = true;
+        this.activeSporadicCleanups.delete(source);
+        source.onended = null;
+        try {
+          onEnded();
+        } catch {
+          // Ignore already disconnected nodes
+        }
+      };
+      this.activeSporadicCleanups.set(source, cleanup);
+      source.onended = cleanup;
+    },
+  };
   private tickIntervalId: number | null = null;
 
   private mix: LayerMixMap;
@@ -158,6 +180,33 @@ export class CoastalAudioEngine {
       this.ctx.resume().catch(() => undefined);
     }
   };
+
+  private holdAudioParam(param: AudioParam, now: number, minValue?: number): void {
+    const withHold = param as AudioParam & {cancelAndHoldAtTime?: (t: number) => AudioParam};
+    if (typeof withHold.cancelAndHoldAtTime === 'function') {
+      withHold.cancelAndHoldAtTime(now);
+      if (minValue !== undefined && param.value < minValue) {
+        param.setValueAtTime(minValue, now);
+      }
+      return;
+    }
+    param.cancelScheduledValues(now);
+    const val = minValue !== undefined ? Math.max(minValue, param.value) : param.value;
+    param.setValueAtTime(val, now);
+  }
+
+  private stopActiveSporadicNodes(): void {
+    const entries = Array.from(this.activeSporadicCleanups.entries());
+    this.activeSporadicCleanups.clear();
+    for (const [source, cleanup] of entries) {
+      try {
+        source.stop();
+      } catch {
+        // Ignore already stopped sources
+      }
+      cleanup();
+    }
+  }
 
   public getIsRunning(): boolean {
     return this.isRunning;
@@ -229,8 +278,7 @@ export class CoastalAudioEngine {
     this.applyAllParameters(0.32);
 
     if (this.masterGain) {
-      this.masterGain.gain.cancelScheduledValues(now);
-      this.masterGain.gain.setValueAtTime(Math.max(0.0001, this.masterGain.gain.value), now);
+      this.holdAudioParam(this.masterGain.gain, now, 0.0001);
       this.masterGain.gain.linearRampToValueAtTime(this.masterVolume, now + 1.1);
     }
 
@@ -248,6 +296,12 @@ export class CoastalAudioEngine {
     if (!this.ctx || !this.isRunning) return;
     this.isRunning = false;
     this.lastTickAt = 0;
+    this.telemetry.lightningFlash = 0;
+    this.thunderDuckUntil = 0;
+    this.foghornActiveUntil = 0;
+    this.gullSilentUntil = 0;
+    this.activeWaves = [];
+
     if (this.actorsWorklet) {
       try {
         this.actorsWorklet.port.postMessage({type: 'clearQueue'});
@@ -263,14 +317,17 @@ export class CoastalAudioEngine {
 
     const now = this.ctx.currentTime;
     if (this.masterGain) {
-      this.masterGain.gain.cancelScheduledValues(now);
-      this.masterGain.gain.setValueAtTime(this.masterGain.gain.value, now);
+      this.holdAudioParam(this.masterGain.gain, now);
       this.masterGain.gain.linearRampToValueAtTime(0.0001, now + 0.55);
     }
 
     await new Promise((resolve) => window.setTimeout(resolve, 600));
-    if (!this.isRunning && !this.wantRunning && this.ctx && this.ctx.state === 'running') {
-      await this.ctx.suspend().catch(() => undefined);
+    if (!this.isRunning && !this.wantRunning) {
+      // Stop any long-lived sporadic tails (thunder/foghorn/waves) while output is silent
+      this.stopActiveSporadicNodes();
+      if (this.ctx && this.ctx.state === 'running') {
+        await this.ctx.suspend().catch(() => undefined);
+      }
     }
   }
 
@@ -290,8 +347,7 @@ export class CoastalAudioEngine {
     this.masterVolume = Math.max(0, Math.min(1, volume01));
     if (this.ctx && this.masterGain && this.isRunning) {
       const now = this.ctx.currentTime;
-      this.masterGain.gain.cancelScheduledValues(now);
-      this.masterGain.gain.setValueAtTime(this.masterGain.gain.value, now);
+      this.holdAudioParam(this.masterGain.gain, now);
       this.masterGain.gain.setTargetAtTime(this.masterVolume, now, 0.08);
     }
   }
@@ -343,7 +399,15 @@ export class CoastalAudioEngine {
           variant: vIdx,
         });
       } else if (this.foghornOutGain) {
-        spawnHarborBellFallback(this.ctx, this.buffers, this.foghornOutGain, now + 1.1, fi, v);
+        spawnHarborBellFallback(
+          this.ctx,
+          this.buffers,
+          this.foghornOutGain,
+          now + 1.1,
+          fi,
+          v,
+          this.sporadicTracker,
+        );
       }
     }
   }
@@ -357,11 +421,13 @@ export class CoastalAudioEngine {
     }
     this.isRunning = false;
     this.lastTickAt = 0;
+    this.telemetry.lightningFlash = 0;
     this.thunderDuckUntil = 0;
     this.foghornActiveUntil = 0;
     this.gullSilentUntil = 0;
     this.activeWaves = [];
     this.steppedParamCache.clear();
+    this.stopActiveSporadicNodes();
     if (typeof document !== 'undefined') {
       document.removeEventListener('visibilitychange', this.handleDocumentVisibilityChange);
     }
@@ -395,7 +461,21 @@ export class CoastalAudioEngine {
       this.ctx.close().catch(() => undefined);
       this.ctx = null;
     }
+    this.masterGain = null;
+    this.fadeGain = null;
     this.duckGain = null;
+    this.masterHpf = null;
+    this.compressor = null;
+    this.reverbNode = null;
+    this.reverbSendGain = null;
+    this.wavesNodes = null;
+    this.rainNodes = null;
+    this.puddlesNodes = null;
+    this.windNodes = null;
+    this.gravelNodes = null;
+    this.thunderOutGain = null;
+    this.birdsOutGain = null;
+    this.foghornOutGain = null;
     this.buffers = null;
     this.isInitialized = false;
   }
@@ -430,7 +510,12 @@ export class CoastalAudioEngine {
     }
   }
 
-  private setWorkletParam(name: string, value: number, now: number, tau = 0.16): void {
+  private setWorkletParam(
+    name: LiquidWorkletParamName,
+    value: number,
+    now: number,
+    tau = 0.16,
+  ): void {
     if (!this.liquidWorklet) return;
     const param = this.liquidWorklet.parameters.get(name);
     if (param) {
@@ -439,7 +524,7 @@ export class CoastalAudioEngine {
   }
 
   /** Deduplicates discrete AudioParam writes on the liquid worklet to avoid redundant event queue churn. */
-  private setLiquidParamStepped(name: string, value: number, now: number): void {
+  private setLiquidParamStepped(name: LiquidWorkletParamName, value: number, now: number): void {
     if (!this.liquidWorklet) return;
     const cacheKey = `L:${name}`;
     if (this.steppedParamCache.get(cacheKey) === value) return;
@@ -450,7 +535,12 @@ export class CoastalAudioEngine {
     }
   }
 
-  private setActorsParam(name: string, value: number, now: number, tau = 0.16): void {
+  private setActorsParam(
+    name: ActorsWorkletParamName,
+    value: number,
+    now: number,
+    tau = 0.16,
+  ): void {
     if (!this.actorsWorklet) return;
     const param = this.actorsWorklet.parameters.get(name);
     if (param) {
@@ -459,7 +549,7 @@ export class CoastalAudioEngine {
   }
 
   /** Sets discrete/stepped AudioWorklet params cleanly and deduplicates unchanged values. */
-  private setActorsParamStepped(name: string, value: number, now: number): void {
+  private setActorsParamStepped(name: ActorsWorkletParamName, value: number, now: number): void {
     if (!this.actorsWorklet) return;
     const cacheKey = `A:${name}`;
     if (this.steppedParamCache.get(cacheKey) === value) return;
@@ -1152,185 +1242,196 @@ export class CoastalAudioEngine {
 
     // 1. 6-Layer Physically Grounded Hydro-Acoustic Ocean Wave Engine
     const wavesCfg = this.mix.waves;
+    const wavesActive = wavesCfg.enabled && wavesCfg.level > 0;
     const wi = wavesCfg.intensity / 100;
     const waveVar: LayerVariant = wavesCfg.variant || 'a';
-    const infragravity =
-      0.74 +
-      0.16 * Math.sin((t * 2 * Math.PI) / 41.3) +
-      0.1 * Math.sin((t * 2 * Math.PI) / 67.9 + 1.7);
-    const waveGroupEnv =
-      0.55 +
-      0.2 * Math.sin((t * 2 * Math.PI) / 8.7) +
-      0.15 * Math.sin((t * 2 * Math.PI) / 11.3 + 0.9) +
-      0.1 * Math.sin((t * 2 * Math.PI) / 13.1 + 2.3);
 
-    if (now >= this.nextWaveAt) {
-      const periodScale = waveVar === 'b' ? 1.15 : 1.0;
-      const minPeriod = (9.2 - wi * 4.5) * periodScale;
-      const maxPeriod = (14.4 - wi * 6.0) * periodScale;
-      const duration = minPeriod + Math.random() * (maxPeriod - minPeriod);
-      const peakRatio = 0.31 + Math.random() * 0.1 - wi * 0.05;
-      const setBoost = 0.62 + waveGroupEnv * 0.52;
-      const amplitude = Math.min(1.18, (0.45 + Math.random() * 0.55) * setBoost);
-      const peelDir = Math.random() < 0.5 ? 1 : -1;
-      const peelSpan = 0.32 + wi * 0.36;
-      const panStart = peelDir * (-peelSpan * (0.45 + Math.random() * 0.45));
-      const panEnd = peelDir * (peelSpan * (0.45 + Math.random() * 0.45));
+    let waveEnergy = 0;
+    let backwashEnergy = 0;
 
-      this.activeWaves.push({
-        startTime: now,
-        duration,
-        peakRatio,
-        amplitude,
-        panStart,
-        panEnd,
-        plunged: false,
-      });
+    if (wavesActive) {
+      const infragravity =
+        0.74 +
+        0.16 * Math.sin((t * 2 * Math.PI) / 41.3) +
+        0.1 * Math.sin((t * 2 * Math.PI) / 67.9 + 1.7);
+      const waveGroupEnv =
+        0.55 +
+        0.2 * Math.sin((t * 2 * Math.PI) / 8.7) +
+        0.15 * Math.sin((t * 2 * Math.PI) / 11.3 + 0.9) +
+        0.1 * Math.sin((t * 2 * Math.PI) / 13.1 + 2.3);
 
-      const setGap = waveGroupEnv < 0.48 ? 1.08 : 0.78;
-      const overlap = setGap + Math.random() * 0.28 - wi * 0.16;
-      this.nextWaveAt = now + duration * Math.max(0.52, overlap);
-    }
+      if (now >= this.nextWaveAt) {
+        const periodScale = waveVar === 'b' ? 1.15 : 1.0;
+        const minPeriod = (9.2 - wi * 4.5) * periodScale;
+        const maxPeriod = (14.4 - wi * 6.0) * periodScale;
+        const duration = minPeriod + Math.random() * (maxPeriod - minPeriod);
+        const peakRatio = 0.31 + Math.random() * 0.1 - wi * 0.05;
+        const setBoost = 0.62 + waveGroupEnv * 0.52;
+        const amplitude = Math.min(1.18, (0.45 + Math.random() * 0.55) * setBoost);
+        const peelDir = Math.random() < 0.5 ? 1 : -1;
+        const peelSpan = 0.32 + wi * 0.36;
+        const panStart = peelDir * (-peelSpan * (0.45 + Math.random() * 0.45));
+        const panEnd = peelDir * (peelSpan * (0.45 + Math.random() * 0.45));
 
-    if (wi > 0.48 && waveVar !== 'c' && now >= this.nextSecondaryWaveAt) {
-      const duration = 5.8 + Math.random() * 4.2;
-      const panStart = (Math.random() - 0.5) * 0.8;
-      this.activeWaves.push({
-        startTime: now,
-        duration,
-        peakRatio: 0.29 + Math.random() * 0.08,
-        amplitude: 0.38 + wi * 0.42 * Math.random(),
-        panStart,
-        panEnd: Math.max(-0.65, Math.min(0.65, panStart + (Math.random() - 0.5) * 0.55)),
-        plunged: false,
-      });
-      this.nextSecondaryWaveAt = now + (12 - wi * 5.8) + Math.random() * 7.5;
-    }
+        this.activeWaves.push({
+          startTime: now,
+          duration,
+          peakRatio,
+          amplitude,
+          panStart,
+          panEnd,
+          plunged: false,
+        });
 
-    let totalSwell = 0;
-    let totalCrestWall = 0;
-    let totalBackwash = 0;
-    let weightedPan = 0;
-    let panWeight = 0;
-    let primaryPhase = 0;
-
-    this.activeWaves = this.activeWaves.filter((wave) => now < wave.startTime + wave.duration);
-    for (let i = 0; i < this.activeWaves.length; i++) {
-      const w = this.activeWaves[i];
-      const u = Math.max(0, Math.min(1, (now - w.startTime) / w.duration));
-      if (i === this.activeWaves.length - 1) primaryPhase = u;
-
-      let swellEnv: number;
-      if (u < w.peakRatio) {
-        const rise = u / w.peakRatio;
-        swellEnv = Math.pow(Math.sin(rise * Math.PI * 0.5), 1.85);
-      } else {
-        const fall = (u - w.peakRatio) / (1 - w.peakRatio);
-        swellEnv = Math.pow(Math.cos(fall * Math.PI * 0.5), 1.35);
+        const setGap = waveGroupEnv < 0.48 ? 1.08 : 0.78;
+        const overlap = setGap + Math.random() * 0.28 - wi * 0.16;
+        this.nextWaveAt = now + duration * Math.max(0.52, overlap);
       }
 
-      const amp = swellEnv * w.amplitude;
-      totalSwell += amp;
-
-      const peelProgress = Math.max(0, Math.min(1, (u - w.peakRatio * 0.55) / 0.48));
-      const curPan = w.panStart + (w.panEnd - w.panStart) * peelProgress;
-      weightedPan += curPan * amp;
-      panWeight += amp;
-
-      if (
-        !w.plunged &&
-        wavesCfg.enabled &&
-        this.wavesNodes &&
-        waveVar !== 'c' &&
-        u >= w.peakRatio * 0.8 &&
-        w.amplitude * (0.45 + wi * 0.75) > (waveVar === 'b' ? 0.52 : 0.36)
-      ) {
-        w.plunged = true;
-        spawnPlungingWaveCrash(
-          this.ctx,
-          this.buffers,
-          this.wavesNodes.subDuckGain,
-          now,
-          w,
-          wi,
-          waveVar,
-        );
+      if (wi > 0.48 && waveVar !== 'c' && now >= this.nextSecondaryWaveAt) {
+        const duration = 5.8 + Math.random() * 4.2;
+        const panStart = (Math.random() - 0.5) * 0.8;
+        this.activeWaves.push({
+          startTime: now,
+          duration,
+          peakRatio: 0.29 + Math.random() * 0.08,
+          amplitude: 0.38 + wi * 0.42 * Math.random(),
+          panStart,
+          panEnd: Math.max(-0.65, Math.min(0.65, panStart + (Math.random() - 0.5) * 0.55)),
+          plunged: false,
+        });
+        this.nextSecondaryWaveAt = now + (12 - wi * 5.8) + Math.random() * 7.5;
       }
 
-      if (u >= w.peakRatio * 0.65) {
-        const breakU = (u - w.peakRatio * 0.65) / (1 - w.peakRatio * 0.65);
-        const wallEnv =
-          breakU < 0.16
-            ? Math.sin((breakU / 0.16) * Math.PI * 0.5)
-            : Math.pow(Math.cos(((breakU - 0.16) / 0.84) * Math.PI * 0.5), 1.5);
-        totalCrestWall += wallEnv * w.amplitude;
+      let totalSwell = 0;
+      let totalCrestWall = 0;
+      let totalBackwash = 0;
+      let weightedPan = 0;
+      let panWeight = 0;
+      let primaryPhase = 0;
+
+      this.activeWaves = this.activeWaves.filter((wave) => now < wave.startTime + wave.duration);
+      for (let i = 0; i < this.activeWaves.length; i++) {
+        const w = this.activeWaves[i];
+        const u = Math.max(0, Math.min(1, (now - w.startTime) / w.duration));
+        if (i === this.activeWaves.length - 1) primaryPhase = u;
+
+        let swellEnv: number;
+        if (u < w.peakRatio) {
+          const rise = u / w.peakRatio;
+          swellEnv = Math.pow(Math.sin(rise * Math.PI * 0.5), 1.85);
+        } else {
+          const fall = (u - w.peakRatio) / (1 - w.peakRatio);
+          swellEnv = Math.pow(Math.cos(fall * Math.PI * 0.5), 1.35);
+        }
+
+        const amp = swellEnv * w.amplitude;
+        totalSwell += amp;
+
+        const peelProgress = Math.max(0, Math.min(1, (u - w.peakRatio * 0.55) / 0.48));
+        const curPan = w.panStart + (w.panEnd - w.panStart) * peelProgress;
+        weightedPan += curPan * amp;
+        panWeight += amp;
+
+        if (
+          !w.plunged &&
+          this.wavesNodes &&
+          waveVar !== 'c' &&
+          u >= w.peakRatio * 0.8 &&
+          w.amplitude * (0.45 + wi * 0.75) > (waveVar === 'b' ? 0.52 : 0.36)
+        ) {
+          w.plunged = true;
+          spawnPlungingWaveCrash(
+            this.ctx,
+            this.buffers,
+            this.wavesNodes.subDuckGain,
+            now,
+            w,
+            wi,
+            waveVar,
+            this.sporadicTracker,
+          );
+        }
+
+        if (u >= w.peakRatio * 0.65) {
+          const breakU = (u - w.peakRatio * 0.65) / (1 - w.peakRatio * 0.65);
+          const wallEnv =
+            breakU < 0.16
+              ? Math.sin((breakU / 0.16) * Math.PI * 0.5)
+              : Math.pow(Math.cos(((breakU - 0.16) / 0.84) * Math.PI * 0.5), 1.5);
+          totalCrestWall += wallEnv * w.amplitude;
+        }
+
+        const lagStart = Math.min(0.75, w.peakRatio + 1.15 / Math.max(4.5, w.duration));
+        if (u > lagStart) {
+          const bwU = (u - lagStart) / (1 - lagStart);
+          const swashEnv = Math.sin(bwU * Math.PI) * Math.pow(1 - bwU, 0.42);
+          totalBackwash += swashEnv * w.amplitude;
+        }
       }
 
-      const lagStart = Math.min(0.75, w.peakRatio + 1.15 / Math.max(4.5, w.duration));
-      if (u > lagStart) {
-        const bwU = (u - lagStart) / (1 - lagStart);
-        const swashEnv = Math.sin(bwU * Math.PI) * Math.pow(1 - bwU, 0.42);
-        totalBackwash += swashEnv * w.amplitude;
+      waveEnergy = Math.min(1.22, totalSwell);
+      const crestWallEnergy = Math.min(1.18, totalCrestWall);
+      backwashEnergy = Math.min(1.15, totalBackwash);
+      const avgPan = panWeight > 0.01 ? weightedPan / panWeight : 0;
+
+      this.telemetry.wavePhase = primaryPhase;
+      this.telemetry.waveEnergy = Math.min(1, waveEnergy);
+      this.telemetry.backwashEnergy = Math.min(1, backwashEnergy);
+
+      if (this.wavesNodes) {
+        const bedFloor = (waveVar === 'c' ? 0.09 : 0.07) + wi * 0.14;
+        this.wavesNodes.baseBedGain.gain.setTargetAtTime(bedFloor * infragravity, now, 0.35);
+
+        let swellGainTarget = 0.06 + Math.pow(waveEnergy, 1.2) * (0.38 + wi * 0.42);
+        let swellFreqTarget = 115 + waveEnergy * (115 + wi * 165);
+        let crestGainTarget = 0.012 + Math.pow(crestWallEnergy, 1.35) * (0.24 + wi * 0.44);
+        let crestFreqTarget = 1750 + crestWallEnergy * (950 + wi * 1250);
+        let foamGainTarget = Math.pow(Math.max(0, backwashEnergy - 0.04), 1.15) * (0.065 + wi * 0.085);
+        let sprayGainTarget = Math.pow(Math.max(0, crestWallEnergy - 0.3), 1.6) * (0.014 + wi * 0.055);
+
+        if (waveVar === 'b') {
+          swellGainTarget = 0.07 + Math.pow(waveEnergy, 1.15) * (0.34 + wi * 0.36);
+          swellFreqTarget = 110 + waveEnergy * (100 + wi * 140);
+          crestGainTarget = 0.016 + Math.pow(crestWallEnergy, 1.25) * (0.22 + wi * 0.38);
+          crestFreqTarget = 1550 + crestWallEnergy * (850 + wi * 1150);
+          foamGainTarget = Math.pow(Math.max(0, backwashEnergy - 0.03), 1.1) * (0.08 + wi * 0.095);
+        } else if (waveVar === 'c') {
+          const washDrive = Math.min(1.15, waveEnergy * 0.4 + backwashEnergy * 0.8);
+          swellGainTarget = 0.09 + waveEnergy * (0.45 + wi * 0.44);
+          swellFreqTarget = 100 + waveEnergy * (115 + wi * 150);
+          crestGainTarget = 0.015 + Math.pow(washDrive, 1.4) * (0.28 + wi * 0.44);
+          crestFreqTarget = 420 + washDrive * (1200 + wi * 1850);
+          foamGainTarget = Math.pow(Math.max(0, backwashEnergy - 0.06), 1.3) * (0.035 + wi * 0.05);
+          sprayGainTarget = Math.pow(Math.max(0, backwashEnergy - 0.08), 1.35) * (0.05 + wi * 0.13);
+        }
+
+        this.wavesNodes.swellGain.gain.setTargetAtTime(swellGainTarget, now, 0.16);
+        this.wavesNodes.swellFilter.frequency.setTargetAtTime(swellFreqTarget, now, 0.2);
+        this.wavesNodes.crestGain.gain.setTargetAtTime(crestGainTarget, now, 0.12);
+        this.wavesNodes.crestFilter.frequency.setTargetAtTime(crestFreqTarget, now, 0.18);
+        this.wavesNodes.foamGain.gain.setTargetAtTime(foamGainTarget, now, 0.14);
+        this.wavesNodes.sprayGain.gain.setTargetAtTime(sprayGainTarget, now, 0.14);
+        this.wavesNodes.panner.pan.setTargetAtTime(Math.max(-0.62, Math.min(0.62, avgPan)), now, 0.22);
+
+        const foamPps = 1750 + backwashEnergy * 480 + wi * 480;
+        const waveBubDrive = Math.min(1, crestWallEnergy * 0.65 + backwashEnergy * 0.55);
+        const waveBubRate = waveVar === 'c' ? 3 : 5 + waveBubDrive * (14 + wi * 36);
+        const waveBubGain = waveVar === 'c' ? 0.05 : 0.12 + waveBubDrive * (0.28 + wi * 0.3);
+        this.setLiquidParamStepped('foamEnabled', 1, now);
+        this.setWorkletParam('foamDensity', foamPps, now, 0.2);
+        this.setWorkletParam('waveBubbleRate', waveBubRate, now, 0.16);
+        this.setWorkletParam('waveBubbleGain', waveBubGain, now, 0.16);
+
+        const subDuckTarget = now < this.thunderDuckUntil ? 0.61 : 1.0;
+        const subDuckTau = now < this.thunderDuckUntil ? 0.025 : 0.52;
+        this.wavesNodes.subDuckGain.gain.setTargetAtTime(subDuckTarget, now, subDuckTau);
       }
-    }
-
-    const waveEnergy = Math.min(1.22, totalSwell);
-    const crestWallEnergy = Math.min(1.18, totalCrestWall);
-    const backwashEnergy = Math.min(1.15, totalBackwash);
-    const avgPan = panWeight > 0.01 ? weightedPan / panWeight : 0;
-
-    this.telemetry.wavePhase = primaryPhase;
-    this.telemetry.waveEnergy = Math.min(1, waveEnergy);
-    this.telemetry.backwashEnergy = Math.min(1, backwashEnergy);
-
-    if (this.wavesNodes && wavesCfg.enabled) {
-      const bedFloor = (waveVar === 'c' ? 0.09 : 0.07) + wi * 0.14;
-      this.wavesNodes.baseBedGain.gain.setTargetAtTime(bedFloor * infragravity, now, 0.35);
-
-      let swellGainTarget = 0.06 + Math.pow(waveEnergy, 1.2) * (0.38 + wi * 0.42);
-      let swellFreqTarget = 115 + waveEnergy * (115 + wi * 165);
-      let crestGainTarget = 0.012 + Math.pow(crestWallEnergy, 1.35) * (0.24 + wi * 0.44);
-      let crestFreqTarget = 1750 + crestWallEnergy * (950 + wi * 1250);
-      let foamGainTarget = Math.pow(Math.max(0, backwashEnergy - 0.04), 1.15) * (0.065 + wi * 0.085);
-      let sprayGainTarget = Math.pow(Math.max(0, crestWallEnergy - 0.3), 1.6) * (0.014 + wi * 0.055);
-
-      if (waveVar === 'b') {
-        swellGainTarget = 0.07 + Math.pow(waveEnergy, 1.15) * (0.34 + wi * 0.36);
-        swellFreqTarget = 110 + waveEnergy * (100 + wi * 140);
-        crestGainTarget = 0.016 + Math.pow(crestWallEnergy, 1.25) * (0.22 + wi * 0.38);
-        crestFreqTarget = 1550 + crestWallEnergy * (850 + wi * 1150);
-        foamGainTarget = Math.pow(Math.max(0, backwashEnergy - 0.03), 1.1) * (0.08 + wi * 0.095);
-      } else if (waveVar === 'c') {
-        const washDrive = Math.min(1.15, waveEnergy * 0.4 + backwashEnergy * 0.8);
-        swellGainTarget = 0.09 + waveEnergy * (0.45 + wi * 0.44);
-        swellFreqTarget = 100 + waveEnergy * (115 + wi * 150);
-        crestGainTarget = 0.015 + Math.pow(washDrive, 1.4) * (0.28 + wi * 0.44);
-        crestFreqTarget = 420 + washDrive * (1200 + wi * 1850);
-        foamGainTarget = Math.pow(Math.max(0, backwashEnergy - 0.06), 1.3) * (0.035 + wi * 0.05);
-        sprayGainTarget = Math.pow(Math.max(0, backwashEnergy - 0.08), 1.35) * (0.05 + wi * 0.13);
-      }
-
-      this.wavesNodes.swellGain.gain.setTargetAtTime(swellGainTarget, now, 0.16);
-      this.wavesNodes.swellFilter.frequency.setTargetAtTime(swellFreqTarget, now, 0.2);
-      this.wavesNodes.crestGain.gain.setTargetAtTime(crestGainTarget, now, 0.12);
-      this.wavesNodes.crestFilter.frequency.setTargetAtTime(crestFreqTarget, now, 0.18);
-      this.wavesNodes.foamGain.gain.setTargetAtTime(foamGainTarget, now, 0.14);
-      this.wavesNodes.sprayGain.gain.setTargetAtTime(sprayGainTarget, now, 0.14);
-      this.wavesNodes.panner.pan.setTargetAtTime(Math.max(-0.62, Math.min(0.62, avgPan)), now, 0.22);
-
-      const foamPps = 1750 + backwashEnergy * 480 + wi * 480;
-      const waveBubDrive = Math.min(1, crestWallEnergy * 0.65 + backwashEnergy * 0.55);
-      const waveBubRate = waveVar === 'c' ? 3 : 5 + waveBubDrive * (14 + wi * 36);
-      const waveBubGain = waveVar === 'c' ? 0.05 : 0.12 + waveBubDrive * (0.28 + wi * 0.3);
-      this.setLiquidParamStepped('foamEnabled', wavesCfg.level > 0 ? 1 : 0, now);
-      this.setWorkletParam('foamDensity', foamPps, now, 0.2);
-      this.setWorkletParam('waveBubbleRate', waveBubRate, now, 0.16);
-      this.setWorkletParam('waveBubbleGain', waveBubGain, now, 0.16);
-
-      const subDuckTarget = now < this.thunderDuckUntil ? 0.61 : 1.0;
-      const subDuckTau = now < this.thunderDuckUntil ? 0.025 : 0.52;
-      this.wavesNodes.subDuckGain.gain.setTargetAtTime(subDuckTarget, now, subDuckTau);
     } else {
+      if (this.activeWaves.length > 0) this.activeWaves = [];
+      this.telemetry.wavePhase = 0;
+      this.telemetry.waveEnergy = 0;
+      this.telemetry.backwashEnergy = 0;
       this.setLiquidParamStepped('foamEnabled', 0, now);
       this.setWorkletParam('waveBubbleRate', 0, now, 0.12);
       this.setWorkletParam('waveBubbleGain', 0, now, 0.12);
@@ -1707,7 +1808,15 @@ export class CoastalAudioEngine {
       }
 
       if (!this.actorsWorklet && this.foghornOutGain && now >= this.nextBellAt) {
-        spawnHarborBellFallback(this.ctx, this.buffers, this.foghornOutGain, now, fi, fogVar);
+        spawnHarborBellFallback(
+          this.ctx,
+          this.buffers,
+          this.foghornOutGain,
+          now,
+          fi,
+          fogVar,
+          this.sporadicTracker,
+        );
         const minGap = 7.5 - fi * 3.8;
         const maxGap = 16 - fi * 7.5;
         this.nextBellAt = now + minGap + Math.random() * Math.max(2.5, maxGap - minGap);
@@ -1728,6 +1837,7 @@ export class CoastalAudioEngine {
       time,
       intensity,
       variant,
+      this.sporadicTracker,
     );
     this.telemetry.lightningFlash = result.flashStrength;
     this.telemetry.lastThunderAt = performance.now();
@@ -1752,6 +1862,7 @@ export class CoastalAudioEngine {
       intensity,
       variant,
       durOverride,
+      this.sporadicTracker,
     );
     this.foghornActiveUntil = Math.max(this.foghornActiveUntil, time + dur + 1.3);
   }
@@ -1762,228 +1873,28 @@ export class CoastalAudioEngine {
     const variant: LayerVariant = this.mix.birds.variant || 'a';
 
     if (variant === 'c' && !isManualAudition && Math.random() < 0.42) {
-      spawnSandpiperPeeps(this.ctx, this.birdsOutGain, time);
+      spawnSandpiperPeeps(this.ctx, this.birdsOutGain, time, this.sporadicTracker);
       return;
     }
 
     if (this.actorsWorklet) {
-      const flyDir = Math.random() < 0.5 ? 1 : -1;
-      const speed = (11.3 + Math.random() * 3.2) * flyDir;
-      const panCenter = (Math.random() - 0.5) * 1.15;
-
-      const scheduleMindlinGull = (
-        at: number,
-        callType: 'kyow' | 'long' | 'mew' | 'kek',
-        isDistant: boolean,
-        bearing: number,
-      ) => {
-        const yDist = isDistant ? 52 + Math.random() * 32 : 20 + Math.random() * 18;
-        const zAlt = isDistant ? 18 + Math.random() * 14 : 12 + Math.random() * 10;
-        const isoLp = isDistant ? 4200 + Math.random() * 900 : 6600 + Math.random() * 1400;
-        const distGain = isDistant ? 0.19 + Math.random() * 0.07 : 0.34 + Math.random() * 0.08;
-        const panSpan = isDistant ? 0.16 : 0.34;
-        const panS = Math.max(-0.88, Math.min(0.88, bearing - flyDir * panSpan * 0.5));
-        const panE = Math.max(-0.88, Math.min(0.88, bearing + flyDir * panSpan * 0.5));
-
-        if (callType === 'long') {
-          let cursor = at;
-          this.queueActorMessage(cursor, {
-            type: 'birdCall',
-            dur: 0.42,
-            gamma: 6400 + Math.random() * 500,
-            asym: 1.24,
-            alpha: -0.15,
-            betaStart: -0.14,
-            betaPeak: -0.025,
-            betaEnd: -0.014,
-            peakRatio: 0.3,
-            eps: 0.018,
-            eta: 0.3,
-            gain: distGain * 0.85,
-            breathAmt: 0.14,
-            vtl: 0.215,
-            trachRefl: 0.66,
-            oecFreq: 2150,
-            oecQ: 2.3,
-            beakHp: 840,
-            isoLp,
-            vx: speed * 0.5,
-            y0: yDist,
-            z0: zAlt,
-            panStart: panS,
-            panEnd: panS + (panE - panS) * 0.2,
-          });
-          cursor += 0.48;
-
-          const arches = 3 + Math.floor(Math.random() * 3);
-          for (let a = 0; a < arches; a++) {
-            const uDur = 0.23 + Math.random() * 0.08;
-            const frac = (a + 1) / (arches + 1);
-            this.queueActorMessage(cursor, {
-              type: 'birdCall',
-              dur: uDur,
-              gamma: 8600 + Math.random() * 700 - a * 180,
-              asym: 1.18 + Math.random() * 0.12,
-              alpha: -0.15,
-              betaStart: -0.22,
-              betaPeak: -0.31,
-              betaEnd: -0.09,
-              peakRatio: 0.24,
-              eps: 0.016,
-              eta: 0.22,
-              gain: distGain * (1.05 - a * 0.08),
-              breathAmt: 0.16,
-              vtl: 0.222,
-              trachRefl: 0.64,
-              oecFreq: 2650 + Math.random() * 350,
-              oecQ: 2.5,
-              beakHp: 1120,
-              isoLp,
-              vx: speed * 0.65,
-              y0: yDist,
-              z0: zAlt,
-              panStart: panS + (panE - panS) * frac,
-              panEnd: panS + (panE - panS) * Math.min(1, frac + 0.18),
-            });
-            cursor += uDur + 0.11 + Math.random() * 0.05;
-          }
-          return cursor;
-        }
-
-        if (callType === 'kek') {
-          let cursor = at;
-          const units = 4 + Math.floor(Math.random() * 3);
-          for (let u = 0; u < units; u++) {
-            const uDur = 0.095 + Math.random() * 0.035;
-            this.queueActorMessage(cursor, {
-              type: 'birdCall',
-              dur: uDur,
-              gamma: 6000 + Math.random() * 650,
-              asym: 1.28,
-              alpha: -0.15,
-              betaStart: -0.085,
-              betaPeak: -0.032,
-              betaEnd: -0.015,
-              peakRatio: 0.2,
-              eps: 0.022,
-              eta: 0.34,
-              gain: distGain * (1.0 - u * 0.07),
-              breathAmt: 0.15,
-              vtl: 0.205,
-              trachRefl: 0.72,
-              oecFreq: 2450 + Math.random() * 300,
-              oecQ: 2.8,
-              beakHp: 960,
-              isoLp,
-              vx: speed * 0.85,
-              y0: yDist,
-              z0: zAlt,
-              panStart: panS,
-              panEnd: panE,
-            });
-            cursor += uDur + 0.085 + Math.random() * 0.035;
-          }
-          return cursor;
-        }
-
-        if (callType === 'mew') {
-          const dur = 0.68 + Math.random() * 0.28;
-          this.queueActorMessage(at, {
-            type: 'birdCall',
-            dur,
-            gamma: 6900 + Math.random() * 550,
-            asym: 1.21,
-            alpha: -0.15,
-            betaStart: -0.12,
-            betaPeak: -0.065,
-            betaEnd: -0.016,
-            peakRatio: 0.28,
-            eps: 0.012,
-            eta: 0.24,
-            gain: distGain * 0.9,
-            breathAmt: 0.12,
-            vtl: 0.212,
-            trachRefl: 0.68,
-            oecFreq: 2150,
-            oecQ: 2.4,
-            beakHp: 880,
-            isoLp,
-            vx: speed * 0.7,
-            y0: yDist,
-            z0: zAlt,
-            panStart: panS,
-            panEnd: panE,
-          });
-          return at + dur;
-        }
-
-        let cursor = at;
-        const cries = variant === 'b' ? 3 : isDistant ? 1 : Math.random() < 0.45 ? 1 : 2;
-        for (let c = 0; c < cries; c++) {
-          const dur = (variant === 'b' ? 0.26 : 0.36) + Math.random() * 0.14;
-          this.queueActorMessage(cursor, {
-            type: 'birdCall',
-            dur,
-            gamma: (variant === 'b' ? 9300 : 8900) + Math.random() * 800 - c * 220,
-            asym: 1.2 + Math.random() * 0.14,
-            alpha: -0.15,
-            betaStart: -0.25,
-            betaPeak: -0.314,
-            betaEnd: -0.075,
-            peakRatio: 0.22,
-            eps: variant === 'b' ? 0.023 : 0.015,
-            eta: 0.26,
-            gain: distGain * (1.0 - c * 0.12),
-            breathAmt: 0.16,
-            vtl: 0.198,
-            trachRefl: 0.62,
-            oecFreq: 2700 + Math.random() * 420,
-            oecQ: 2.4,
-            beakHp: 1100,
-            isoLp,
-            vx: speed,
-            y0: yDist,
-            z0: zAlt,
-            panStart: panS,
-            panEnd: panE,
-          });
-          cursor += dur + (variant === 'b' ? 0.13 : 0.26) + Math.random() * 0.1;
-        }
-        return cursor;
-      };
-
-      let leadEnd = time + 0.5;
-      if (variant === 'b') {
-        const pick = Math.random() < 0.52 ? 'kyow' : 'kek';
-        leadEnd = scheduleMindlinGull(time, pick, false, panCenter);
-      } else if (variant === 'c') {
-        const pick = Math.random() < 0.55 ? 'kyow' : 'mew';
-        leadEnd = scheduleMindlinGull(time, pick, true, panCenter);
-      } else {
-        const r = Math.random();
-        const pick = r < 0.5 ? 'kyow' : r < 0.8 ? 'long' : 'mew';
-        leadEnd = scheduleMindlinGull(time, pick, false, panCenter);
-      }
-
-      const answerChance = isManualAudition ? 0.8 : variant === 'c' ? 0.45 : 0.68 + intensity * 0.2;
-      if (Math.random() < answerChance) {
-        const answers = variant === 'b' && Math.random() < 0.45 ? 2 : 1;
-        for (let a = 0; a < answers; a++) {
-          const answerAt = leadEnd + 0.45 + a * 0.7 + Math.random() * 1.15;
-          const oppositeBearing = Math.max(
-            -0.88,
-            Math.min(
-              0.88,
-              -panCenter * (0.55 + Math.random() * 0.45) + (Math.random() - 0.5) * 0.35,
-            ),
-          );
-          const answerType = variant === 'b' ? 'kyow' : Math.random() < 0.65 ? 'kyow' : 'mew';
-          scheduleMindlinGull(answerAt, answerType, true, oppositeBearing);
-        }
-      }
+      scheduleCoastalGullPhrase(
+        (at, msg) => this.queueActorMessage(at, msg),
+        time,
+        intensity,
+        variant,
+        isManualAudition,
+      );
       return;
     }
 
-    spawnFallbackGullCall(this.ctx, this.buffers, this.birdsOutGain, time, variant);
+    spawnFallbackGullCall(
+      this.ctx,
+      this.buffers,
+      this.birdsOutGain,
+      time,
+      variant,
+      this.sporadicTracker,
+    );
   }
 }

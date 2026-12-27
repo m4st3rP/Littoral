@@ -33,6 +33,7 @@ export function useSleepTimer({
   const [timerTotalSec, setTimerTotalSec] = useState<number>(0);
   const [timerRemainingSec, setTimerRemainingSec] = useState<number | null>(null);
   const pendingStartRef = useRef(false);
+  const startRequestIdRef = useRef(0);
 
   const isTimerActive = timerEndAt !== null || pausedRemainingSec !== null;
   const isFadingOut =
@@ -98,33 +99,51 @@ export function useSleepTimer({
 
   const startTimer = useCallback(
     (minutes: number) => {
-      const total = Math.max(60, Math.round(minutes * 60));
+      const normalizedMin = Math.max(1, Math.round(minutes));
+      const total = normalizedMin * 60;
+      const reqId = ++startRequestIdRef.current;
+
       setTimerTotalSec(total);
       setPausedRemainingSec(null);
       setTimerRemainingSec(total);
       setTimerEndAt(Date.now() + total * 1000);
       onFadeMultiplierChange(1);
-      if (!isPlaying) {
-        pendingStartRef.current = true;
-        Promise.resolve(onStartPlayback())
-          .then((started) => {
-            pendingStartRef.current = false;
-            if (started === false) {
-              setTimerEndAt(null);
-              setPausedRemainingSec(null);
-              setTimerRemainingSec(null);
+
+      if (isPlaying) {
+        pendingStartRef.current = false;
+        onToast(`Sleep timer set for ${normalizedMin} min`);
+        return;
+      }
+
+      pendingStartRef.current = true;
+      Promise.resolve(onStartPlayback())
+        .then((started) => {
+          if (reqId !== startRequestIdRef.current) {
+            // Cancelled or superseded while starting: pause if playback actually started
+            if (started !== false) {
+              void onPausePlayback();
             }
-          })
-          .catch(() => {
-            pendingStartRef.current = false;
+            return;
+          }
+          pendingStartRef.current = false;
+          if (started === false) {
             setTimerEndAt(null);
             setPausedRemainingSec(null);
             setTimerRemainingSec(null);
-          });
-      }
-      onToast(`Sleep timer set for ${minutes} min`);
+            return;
+          }
+          setTimerEndAt(Date.now() + total * 1000);
+          onToast(`Sleep timer set for ${normalizedMin} min`);
+        })
+        .catch(() => {
+          if (reqId !== startRequestIdRef.current) return;
+          pendingStartRef.current = false;
+          setTimerEndAt(null);
+          setPausedRemainingSec(null);
+          setTimerRemainingSec(null);
+        });
     },
-    [isPlaying, onStartPlayback, onFadeMultiplierChange, onToast],
+    [isPlaying, onStartPlayback, onPausePlayback, onFadeMultiplierChange, onToast],
   );
 
   const extendTimer = useCallback(
@@ -145,6 +164,7 @@ export function useSleepTimer({
   );
 
   const cancelTimer = useCallback(() => {
+    startRequestIdRef.current += 1;
     pendingStartRef.current = false;
     setTimerEndAt(null);
     setPausedRemainingSec(null);

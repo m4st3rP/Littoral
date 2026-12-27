@@ -92,7 +92,7 @@ export const PresetsPanel: React.FC<PresetsPanelProps> = ({
           >
             {customPresets.map((preset) => {
               const isActive = preset.id === activePresetId;
-              const band = getWeatherBand(computeStormIndex(preset.layers) * 100);
+              const band = getWeatherBand(Math.round(computeStormIndex(preset.layers) * 100));
               const activeCount = Object.values(preset.layers).filter((l) => l.enabled).length;
               return (
                 <div

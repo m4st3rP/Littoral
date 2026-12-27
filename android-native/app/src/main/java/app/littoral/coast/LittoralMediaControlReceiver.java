@@ -23,15 +23,25 @@ public class LittoralMediaControlReceiver extends BroadcastReceiver {
             case LittoralMediaService.ACTION_CTRL_PLAY_PAUSE:
                 if (LittoralMediaState.isPlaying()) {
                     LittoralMediaState.dispatchAction("pause");
-                } else {
-                    // Notification PendingIntent broadcast is explicitly exempted to start a FGS on Android 12-16
-                    Intent startIntent = new Intent(context, LittoralMediaService.class);
-                    startIntent.setAction(LittoralMediaService.ACTION_START);
-                    startIntent.putExtra(LittoralMediaService.EXTRA_TITLE, LittoralMediaState.getTitle());
-                    startIntent.putExtra(LittoralMediaService.EXTRA_SUBTITLE, LittoralMediaState.getSubtitle());
-                    startIntent.putExtra(LittoralMediaService.EXTRA_IS_PLAYING, true);
+                } else if (!LittoralMediaState.hasActionListener()) {
+                    Intent launchIntent = new Intent(context, MainActivity.class);
+                    launchIntent.setFlags(
+                            Intent.FLAG_ACTIVITY_NEW_TASK
+                                    | Intent.FLAG_ACTIVITY_SINGLE_TOP
+                                    | Intent.FLAG_ACTIVITY_CLEAR_TOP
+                    );
                     try {
-                        ContextCompat.startForegroundService(context, startIntent);
+                        context.startActivity(launchIntent);
+                    } catch (Exception ignored) {
+                        // Ignore if activity launch is blocked
+                    }
+                } else {
+                    // Notification PendingIntent broadcast is exempted to start a FGS on Android 12-16.
+                    // Use ACTION_PREPARE_PLAY so Playing state & WakeLock wait for JS confirmation.
+                    Intent prepareIntent = new Intent(context, LittoralMediaService.class);
+                    prepareIntent.setAction(LittoralMediaService.ACTION_PREPARE_PLAY);
+                    try {
+                        ContextCompat.startForegroundService(context, prepareIntent);
                     } catch (Exception ignored) {
                         // Fall through to JS dispatch
                     }

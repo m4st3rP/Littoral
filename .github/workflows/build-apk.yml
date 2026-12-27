@@ -79,11 +79,11 @@ jobs:
       - name: Install Capacitor Android toolchain
         run: |
           npm install --no-save --no-audit --no-fund --legacy-peer-deps \
-            @capacitor/core@^9 \
-            @capacitor/cli@^9 \
-            @capacitor/android@^9 \
-            @capacitor/splash-screen@^9 \
-            @capacitor/status-bar@^9
+            @capacitor/core@9.2.1 \
+            @capacitor/cli@9.2.1 \
+            @capacitor/android@9.2.1 \
+            @capacitor/splash-screen@~9.0.0 \
+            @capacitor/status-bar@~9.0.0
 
       - name: Build web assets for Android
         env:
@@ -121,7 +121,7 @@ jobs:
               f.write(png)
           EOF
             cp public/pwa-512x512.png assets/splash.png
-            npx --yes @capacitor/assets@3 generate --android \
+            npx --yes @capacitor/assets@3.0.5 generate --android \
               --iconBackgroundColor '#08131c' \
               --splashBackgroundColor '#08131c'
             if [ ! -f "android/app/src/main/res/mipmap-mdpi/ic_launcher_background.png" ]; then
@@ -171,18 +171,27 @@ jobs:
           SDK_DIR="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
           BUILD_TOOLS_DIR="$(ls -d "$SDK_DIR"/build-tools/* | sort -V | tail -n 1)"
 
-          if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ] && \
-             [ -n "${ANDROID_KEYSTORE_PASSWORD:-}" ] && \
-             [ -n "${ANDROID_KEY_ALIAS:-}" ] && \
-             [ -n "${ANDROID_KEY_PASSWORD:-}" ]; then
+          SECRET_COUNT=0
+          [ -n "${ANDROID_KEYSTORE_BASE64:-}" ] && SECRET_COUNT=$((SECRET_COUNT + 1))
+          [ -n "${ANDROID_KEYSTORE_PASSWORD:-}" ] && SECRET_COUNT=$((SECRET_COUNT + 1))
+          [ -n "${ANDROID_KEY_ALIAS:-}" ] && SECRET_COUNT=$((SECRET_COUNT + 1))
+          [ -n "${ANDROID_KEY_PASSWORD:-}" ] && SECRET_COUNT=$((SECRET_COUNT + 1))
+
+          if [ "$SECRET_COUNT" -eq 4 ]; then
             echo "Production signing secrets detected — signing Release APK with repository keystore."
             printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > "$KEYSTORE_FILE"
             export KS_PASS="$ANDROID_KEYSTORE_PASSWORD"
             export KEY_PASS="$ANDROID_KEY_PASSWORD"
             SIGNING_ALIAS="$ANDROID_KEY_ALIAS"
             SIGNING_NOTE="Signed with configured production release keystore (supports in-place upgrades)."
+          elif [ "$SECRET_COUNT" -gt 0 ]; then
+            echo "Error: Partial ANDROID_KEYSTORE_* secrets configured ($SECRET_COUNT/4). Configure all four signing secrets."
+            exit 1
+          elif [[ "${GITHUB_REF:-}" == refs/tags/* ]]; then
+            echo "Error: Tagged release (${GITHUB_REF}) requires ANDROID_KEYSTORE_* signing secrets to guarantee in-place APK upgrades."
+            exit 1
           else
-            echo "No release signing secrets configured — generating ad-hoc release signing key so the Release APK is installable."
+            echo "No release signing secrets configured for non-tagged build — generating ad-hoc signing key so the preview APK is installable."
             export KS_PASS="littoral-adhoc-release"
             export KEY_PASS="littoral-adhoc-release"
             SIGNING_ALIAS="littoral-release"
@@ -196,7 +205,7 @@ jobs:
               -keysize 2048 \
               -validity 10000 \
               -dname "CN=Littoral Release, O=Littoral, C=US"
-            SIGNING_NOTE="Signed with an ad-hoc release key (configure ANDROID_KEYSTORE_* secrets for persistent upgrade signing)."
+            SIGNING_NOTE="Signed with an ad-hoc preview key (configure ANDROID_KEYSTORE_* secrets for persistent upgrade signing)."
           fi
 
           APK_FILENAME="Littoral-${RELEASE_TAG}-release.apk"

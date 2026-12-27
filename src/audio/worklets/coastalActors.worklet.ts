@@ -1,4 +1,5 @@
 import {computeModePoleRadius, expDecayCoeff, onePoleAlpha, strouhalNumber} from '../dspMath';
+import {ACTORS_WORKLET_PARAM_DESCRIPTORS} from '../workletParams';
 
 interface SvfState {
   ic1: number;
@@ -105,28 +106,9 @@ type ActorPortMessage = SchedulableActorMessage | ClearQueueMessage;
  * Includes click-free smooth output gating, resonator reset when fully muted,
  * Doppler delay-tail draining, and block-rate beta/Doppler/panning computation.
  */
-class LittoralActorsProcessor extends AudioWorkletProcessor {
+export class LittoralActorsProcessor extends AudioWorkletProcessor {
   static get parameterDescriptors(): AudioParamDescriptor[] {
-    return [
-      {name: 'windEnabled', defaultValue: 0, minValue: 0, maxValue: 1, automationRate: 'k-rate'},
-      {name: 'windIntensity', defaultValue: 0.25, minValue: 0, maxValue: 1, automationRate: 'k-rate'},
-      {name: 'windVariant', defaultValue: 0, minValue: 0, maxValue: 2, automationRate: 'k-rate'},
-      {name: 'windDuck', defaultValue: 1, minValue: 0.25, maxValue: 1, automationRate: 'k-rate'},
-
-      {name: 'gravelEnabled', defaultValue: 0, minValue: 0, maxValue: 1, automationRate: 'k-rate'},
-      {name: 'gravelIntensity', defaultValue: 0.3, minValue: 0, maxValue: 1, automationRate: 'k-rate'},
-      {name: 'gravelVariant', defaultValue: 0, minValue: 0, maxValue: 2, automationRate: 'k-rate'},
-      {name: 'swashVel', defaultValue: 0, minValue: -1, maxValue: 1, automationRate: 'k-rate'},
-      {name: 'swashDepth', defaultValue: 0.5, minValue: 0, maxValue: 1, automationRate: 'k-rate'},
-      {name: 'swashPhase', defaultValue: 0, minValue: 0, maxValue: 1, automationRate: 'k-rate'},
-
-      {name: 'bellEnabled', defaultValue: 0, minValue: 0, maxValue: 1, automationRate: 'k-rate'},
-      {name: 'bellIntensity', defaultValue: 0.35, minValue: 0, maxValue: 1, automationRate: 'k-rate'},
-      {name: 'bellVariant', defaultValue: 0, minValue: 0, maxValue: 2, automationRate: 'k-rate'},
-      {name: 'seaSwell', defaultValue: 0.3, minValue: 0, maxValue: 1, automationRate: 'k-rate'},
-
-      {name: 'birdsEnabled', defaultValue: 0, minValue: 0, maxValue: 1, automationRate: 'k-rate'},
-    ];
+    return ACTORS_WORKLET_PARAM_DESCRIPTORS.map((d) => ({...d}));
   }
 
   private seedL = 0x7a2b5c91;
@@ -592,7 +574,11 @@ class LittoralActorsProcessor extends AudioWorkletProcessor {
   }
 
   private retuneBell(variant: number): void {
+    const variantChanged = this.bellLastVariant !== -1 && this.bellLastVariant !== variant;
     this.bellLastVariant = variant;
+    if (variantChanged) {
+      this.resetBellResonators();
+    }
     this.bellPrime = variant === 1 ? 212.0 : variant === 2 ? 372.0 : 293.7;
     const decayScale = variant === 1 ? 1.25 : variant === 2 ? 0.78 : 1.0;
     const airCut = variant === 2 ? 1650 : variant === 1 ? 2350 : 3200;
@@ -1138,6 +1124,15 @@ class LittoralActorsProcessor extends AudioWorkletProcessor {
       if (sR) {
         for (let i = 0; i < n; i++) sR[i] = Math.tanh(sR[i]);
       }
+    } else if (birdsTarget < 0.5) {
+      for (let v = 0; v < 2; v++) {
+        const bv = this.birdVoices[v];
+        if (bv.active) {
+          bv.active = false;
+          bv.draining = false;
+          bv.drainRemaining = 0;
+        }
+      }
     }
 
     for (let i = 0; i < n; i++) {
@@ -1362,7 +1357,7 @@ class LittoralActorsProcessor extends AudioWorkletProcessor {
         if (bL) bL[i] = bellOut * this.bellPanL;
         if (bR) bR[i] = bellOut * this.bellPanR;
       } else {
-        if (!this.bellStateResetDone) {
+        if (bellTarget < 0.5 && !this.bellStateResetDone) {
           this.resetBellResonators();
         }
         if (bL) bL[i] = 0;
@@ -1374,4 +1369,6 @@ class LittoralActorsProcessor extends AudioWorkletProcessor {
   }
 }
 
-registerProcessor('littoral-actors-processor', LittoralActorsProcessor);
+if (typeof registerProcessor === 'function') {
+  registerProcessor('littoral-actors-processor', LittoralActorsProcessor);
+}
