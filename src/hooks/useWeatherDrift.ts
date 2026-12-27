@@ -11,6 +11,7 @@ const ZERO_OFFSETS: Record<SoundLayerId, number> = {
   birds: 0,
   gravel: 0,
   foghorn: 0,
+  bells: 0,
 };
 
 export const DRIFT_RAMP_SEC = 20;
@@ -41,6 +42,7 @@ const LAYER_DRIFT_PROFILE: Record<
   birds: {scale: 0.65, tauMult: 1.05, synopticCoupling: -0.22},
   gravel: {scale: 0.8, tauMult: 1.1, synopticCoupling: 0.32},
   foghorn: {scale: 0.7, tauMult: 1.35, synopticCoupling: 0.12},
+  bells: {scale: 0.72, tauMult: 1.25, synopticCoupling: 0.25},
 };
 
 export function getDriftSpeedParams(speed: WeatherDriftState['speed']): DriftSpeedParams {

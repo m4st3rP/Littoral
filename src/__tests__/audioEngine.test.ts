@@ -398,7 +398,7 @@ describe('CoastalAudioEngine lifecycle and DSP control invariants', () => {
     expect(createdContexts[0].suspend).toHaveBeenCalled();
   });
 
-  it('auditions thunder (with half-wave rectified rumbler), close gulls (driving gullPresenceDuck), and foghorn cleanly', async () => {
+  it('auditions thunder (with half-wave rectified rumbler), close gulls (driving gullPresenceDuck), foghorn, and harbor bells independently', async () => {
     const mix = cloneMix(BUILT_IN_PRESETS[0].layers);
     mix.thunder.enabled = true;
     mix.thunder.level = 70;
@@ -407,6 +407,8 @@ describe('CoastalAudioEngine lifecycle and DSP control invariants', () => {
     mix.birds.variant = 'a';
     mix.foghorn.enabled = true;
     mix.foghorn.level = 70;
+    mix.bells.enabled = true;
+    mix.bells.level = 70;
 
     const engine = new CoastalAudioEngine(mix);
     await engine.start();
@@ -426,8 +428,20 @@ describe('CoastalAudioEngine lifecycle and DSP control invariants', () => {
     schedulerCallback?.();
     expect(actors.parameters.get('gullPresenceDuck')!.value).toBeCloseTo(0.78, 2);
 
-    // Audition foghorn -> succeeds with delay/shaper nodes and queues bell strikes
+    // Audition foghorn -> triggers horn without dispatching bellStrike messages
+    actors.port.postMessage.mockClear();
     engine.auditionLayer('foghorn');
+    const foghornBellCalls = actors.port.postMessage.mock.calls.filter(
+      (call) => (call[0] as {type?: string})?.type === 'bellStrike',
+    );
+    expect(foghornBellCalls).toHaveLength(0);
+
+    // Audition bells -> independently dispatches bellStrike messages to the actors worklet
+    engine.auditionLayer('bells');
+    const bellStrikeCalls = actors.port.postMessage.mock.calls.filter(
+      (call) => (call[0] as {type?: string})?.type === 'bellStrike',
+    );
+    expect(bellStrikeCalls.length).toBeGreaterThanOrEqual(2);
     expect(unknownWorkletParamLookups).toEqual([]);
 
     engine.dispose();

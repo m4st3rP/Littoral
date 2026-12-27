@@ -272,7 +272,7 @@ export default function App() {
       const label = LAYER_DESCRIPTORS[id].variants[variant].label;
       showToast(`${LAYER_DESCRIPTORS[id].name}: ${label}`);
 
-      if (isPlaying && (id === 'thunder' || id === 'birds' || id === 'foghorn')) {
+      if (isPlaying && (id === 'thunder' || id === 'birds' || id === 'foghorn' || id === 'bells')) {
         if (auditionTimeoutRef.current !== null) {
           window.clearTimeout(auditionTimeoutRef.current);
         }

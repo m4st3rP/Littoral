@@ -9,6 +9,7 @@ export const LAYER_ORDER: SoundLayerId[] = [
   'birds',
   'gravel',
   'foghorn',
+  'bells',
 ];
 
 export const LAYER_DESCRIPTORS: Record<SoundLayerId, LayerDescriptor> = {
@@ -175,30 +176,54 @@ export const LAYER_DESCRIPTORS: Record<SoundLayerId, LayerDescriptor> = {
   },
   foghorn: {
     id: 'foghorn',
-    name: 'Foghorn & Harbor Bells',
-    subtitle: 'Pneumatic diaphones, COLREG ship horns, and 24-mode wave-rocked bronze bell buoys',
-    calmLabel: 'Sparse Buoy',
+    name: 'Foghorn',
+    subtitle: 'Pneumatic lighthouse diaphones, COLREG ship horns, and maritime steam chimes',
+    calmLabel: 'Distant Horn',
     moderateLabel: 'Harbor Mist',
     stormyLabel: 'Storm Warning',
     stormWeight: 0.35,
     variants: {
       a: {
-        label: 'Type F2T & Buoy',
-        character: 'USCG Group-2 two-tone diaphone grunt and 24-mode cast-bronze bell buoy',
+        label: 'Type F2T',
+        character: 'USCG Group-2 two-tone diaphone with characteristic air-valve drop',
       },
       b: {
-        label: 'Supertyfon & Gong',
-        character: 'COLREG dual-whistle beating ship horn and deep wave-rocked gong buoy',
+        label: 'Supertyfon',
+        character: 'COLREG dual-whistle beating ship horn carrying across harbor fog',
       },
       c: {
-        label: 'Steam & Far Horn',
-        character: '3-bell maritime steam chime and 5 km fog-muffled channel horn with far bell',
+        label: 'Steam Chime',
+        character: '3-bell maritime steam chime and 5 km fog-muffled channel horn',
+      },
+    },
+  },
+  bells: {
+    id: 'bells',
+    name: 'Harbor Bells',
+    subtitle: 'Wave-rocked 24-mode cast-bronze bell buoys, heavy gong buoys, and channel bells',
+    calmLabel: 'Sparse Buoy',
+    moderateLabel: 'Swelling Toll',
+    stormyLabel: 'Storm Clatter',
+    stormWeight: 0.3,
+    variants: {
+      a: {
+        label: 'Bronze Buoy',
+        character: '24-mode cast-bronze harbor bell buoy rocked by incoming sea swell',
+      },
+      b: {
+        label: 'Gong Buoy',
+        character: 'Deep heavy maritime gong buoy with slow rolling bronze resonance',
+      },
+      c: {
+        label: 'Channel Bell',
+        character: 'Higher-pitched distant fairway buoy bell carried over harbor mist',
       },
     },
   },
 };
 
 const DEFAULT_PUDDLES_LAYER = {enabled: false, level: 48, intensity: 35, variant: 'a' as const};
+const DEFAULT_BELLS_LAYER = {enabled: false, level: 38, intensity: 30, variant: 'a' as const};
 
 export const BUILT_IN_PRESETS: CoastalPreset[] = [
   {
@@ -212,11 +237,12 @@ export const BUILT_IN_PRESETS: CoastalPreset[] = [
       waves: {enabled: true, level: 74, intensity: 18, variant: 'a'},
       rain: {enabled: false, level: 22, intensity: 15, variant: 'a'},
       puddles: {enabled: false, level: 36, intensity: 20, variant: 'a'},
-      wind: {enabled: true, level: 30, intensity: 16, variant: 'a'},
+      wind: {enabled: true, level: 34, intensity: 16, variant: 'a'},
       thunder: {enabled: false, level: 25, intensity: 20, variant: 'a'},
-      birds: {enabled: true, level: 34, intensity: 26, variant: 'a'},
-      gravel: {enabled: true, level: 40, intensity: 20, variant: 'a'},
-      foghorn: {enabled: false, level: 22, intensity: 18, variant: 'a'},
+      birds: {enabled: true, level: 40, intensity: 26, variant: 'a'},
+      gravel: {enabled: true, level: 44, intensity: 20, variant: 'a'},
+      foghorn: {enabled: false, level: 26, intensity: 18, variant: 'a'},
+      bells: {enabled: false, level: 26, intensity: 18, variant: 'a'},
     },
   },
   {
@@ -228,13 +254,14 @@ export const BUILT_IN_PRESETS: CoastalPreset[] = [
     drift: {enabled: true, speed: 'natural'},
     layers: {
       waves: {enabled: true, level: 68, intensity: 36, variant: 'b'},
-      rain: {enabled: true, level: 58, intensity: 32, variant: 'a'},
-      puddles: {enabled: true, level: 54, intensity: 38, variant: 'a'},
-      wind: {enabled: true, level: 36, intensity: 34, variant: 'a'},
+      rain: {enabled: true, level: 56, intensity: 32, variant: 'a'},
+      puddles: {enabled: true, level: 48, intensity: 38, variant: 'a'},
+      wind: {enabled: true, level: 38, intensity: 34, variant: 'a'},
       thunder: {enabled: false, level: 28, intensity: 25, variant: 'a'},
-      birds: {enabled: false, level: 20, intensity: 20, variant: 'a'},
-      gravel: {enabled: true, level: 60, intensity: 46, variant: 'b'},
-      foghorn: {enabled: false, level: 24, intensity: 20, variant: 'a'},
+      birds: {enabled: false, level: 24, intensity: 20, variant: 'a'},
+      gravel: {enabled: true, level: 54, intensity: 46, variant: 'b'},
+      foghorn: {enabled: false, level: 26, intensity: 20, variant: 'a'},
+      bells: {enabled: false, level: 26, intensity: 20, variant: 'a'},
     },
   },
   {
@@ -245,14 +272,15 @@ export const BUILT_IN_PRESETS: CoastalPreset[] = [
     createdAt: 3,
     drift: {enabled: true, speed: 'gentle'},
     layers: {
-      waves: {enabled: true, level: 62, intensity: 30, variant: 'c'},
+      waves: {enabled: true, level: 64, intensity: 30, variant: 'c'},
       rain: {enabled: true, level: 32, intensity: 22, variant: 'b'},
-      puddles: {enabled: true, level: 36, intensity: 24, variant: 'c'},
+      puddles: {enabled: true, level: 34, intensity: 24, variant: 'c'},
       wind: {enabled: true, level: 42, intensity: 38, variant: 'c'},
       thunder: {enabled: false, level: 20, intensity: 18, variant: 'a'},
-      birds: {enabled: true, level: 22, intensity: 18, variant: 'c'},
-      gravel: {enabled: true, level: 34, intensity: 28, variant: 'a'},
-      foghorn: {enabled: true, level: 54, intensity: 42, variant: 'a'},
+      birds: {enabled: true, level: 30, intensity: 18, variant: 'c'},
+      gravel: {enabled: true, level: 38, intensity: 28, variant: 'a'},
+      foghorn: {enabled: true, level: 52, intensity: 42, variant: 'a'},
+      bells: {enabled: true, level: 46, intensity: 40, variant: 'a'},
     },
   },
   {
@@ -263,14 +291,15 @@ export const BUILT_IN_PRESETS: CoastalPreset[] = [
     createdAt: 4,
     drift: {enabled: true, speed: 'natural'},
     layers: {
-      waves: {enabled: true, level: 86, intensity: 84, variant: 'a'},
-      rain: {enabled: true, level: 78, intensity: 82, variant: 'a'},
-      puddles: {enabled: true, level: 56, intensity: 76, variant: 'a'},
-      wind: {enabled: true, level: 74, intensity: 80, variant: 'a'},
+      waves: {enabled: true, level: 84, intensity: 84, variant: 'a'},
+      rain: {enabled: true, level: 74, intensity: 82, variant: 'a'},
+      puddles: {enabled: true, level: 46, intensity: 76, variant: 'a'},
+      wind: {enabled: true, level: 72, intensity: 80, variant: 'a'},
       thunder: {enabled: true, level: 70, intensity: 76, variant: 'a'},
-      birds: {enabled: false, level: 12, intensity: 80, variant: 'a'},
-      gravel: {enabled: true, level: 52, intensity: 74, variant: 'c'},
-      foghorn: {enabled: true, level: 30, intensity: 72, variant: 'b'},
+      birds: {enabled: false, level: 16, intensity: 80, variant: 'a'},
+      gravel: {enabled: true, level: 56, intensity: 74, variant: 'c'},
+      foghorn: {enabled: true, level: 42, intensity: 72, variant: 'b'},
+      bells: {enabled: true, level: 38, intensity: 72, variant: 'b'},
     },
   },
   {
@@ -283,12 +312,13 @@ export const BUILT_IN_PRESETS: CoastalPreset[] = [
     layers: {
       waves: {enabled: true, level: 72, intensity: 42, variant: 'c'},
       rain: {enabled: true, level: 40, intensity: 30, variant: 'c'},
-      puddles: {enabled: true, level: 44, intensity: 26, variant: 'b'},
-      wind: {enabled: true, level: 32, intensity: 28, variant: 'c'},
+      puddles: {enabled: true, level: 38, intensity: 26, variant: 'b'},
+      wind: {enabled: true, level: 34, intensity: 28, variant: 'c'},
       thunder: {enabled: true, level: 42, intensity: 24, variant: 'c'},
-      birds: {enabled: false, level: 15, intensity: 15, variant: 'c'},
-      gravel: {enabled: true, level: 28, intensity: 32, variant: 'b'},
-      foghorn: {enabled: true, level: 34, intensity: 22, variant: 'c'},
+      birds: {enabled: false, level: 18, intensity: 15, variant: 'c'},
+      gravel: {enabled: true, level: 32, intensity: 32, variant: 'b'},
+      foghorn: {enabled: true, level: 36, intensity: 22, variant: 'c'},
+      bells: {enabled: true, level: 32, intensity: 24, variant: 'c'},
     },
   },
   {
@@ -299,14 +329,15 @@ export const BUILT_IN_PRESETS: CoastalPreset[] = [
     createdAt: 6,
     drift: {enabled: true, speed: 'dramatic'},
     layers: {
-      waves: {enabled: true, level: 92, intensity: 94, variant: 'b'},
-      rain: {enabled: true, level: 68, intensity: 88, variant: 'c'},
-      puddles: {enabled: false, level: 42, intensity: 75, variant: 'b'},
-      wind: {enabled: true, level: 88, intensity: 92, variant: 'a'},
+      waves: {enabled: true, level: 90, intensity: 94, variant: 'b'},
+      rain: {enabled: true, level: 66, intensity: 88, variant: 'c'},
+      puddles: {enabled: false, level: 38, intensity: 75, variant: 'b'},
+      wind: {enabled: true, level: 82, intensity: 92, variant: 'a'},
       thunder: {enabled: true, level: 78, intensity: 86, variant: 'b'},
-      birds: {enabled: false, level: 10, intensity: 90, variant: 'a'},
-      gravel: {enabled: true, level: 66, intensity: 90, variant: 'c'},
+      birds: {enabled: false, level: 14, intensity: 90, variant: 'a'},
+      gravel: {enabled: true, level: 64, intensity: 90, variant: 'c'},
       foghorn: {enabled: true, level: 48, intensity: 85, variant: 'b'},
+      bells: {enabled: true, level: 50, intensity: 86, variant: 'b'},
     },
   },
 ];
@@ -342,6 +373,7 @@ export function cloneMix(mix: Partial<LayerMixMap> | null | undefined): LayerMix
     birds: pick('birds'),
     gravel: pick('gravel'),
     foghorn: pick('foghorn'),
+    bells: pick('bells', DEFAULT_BELLS_LAYER),
   };
 }
 
@@ -429,7 +461,9 @@ export function applyMasterStormSweep(prev: LayerMixMap, targetIntensity: number
                 ? -4
                 : id === 'gravel'
                   ? -2
-                  : -6;
+                  : id === 'bells'
+                    ? -4
+                    : -6;
     next[id].intensity = Math.max(
       0,
       Math.min(100, Math.round(clampedTarget + offset * spreadScale)),

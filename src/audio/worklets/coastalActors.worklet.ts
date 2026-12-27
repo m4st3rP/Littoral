@@ -423,9 +423,9 @@ export class LittoralActorsProcessor extends AudioWorkletProcessor {
       (variant === 2 ? 260 : 340) + Math.min(1, u0ms / 22.0) * (variant === 2 ? 320 : 660);
     this.tuneSvf(this.wAmbBpL, ambFc, variant === 2 ? 0.85 : 1.05);
     this.tuneSvf(this.wAmbBpR, ambFc * 1.03, variant === 2 ? 0.85 : 1.05);
-    const calmFloor = 0.032 + Math.pow(intensity, 1.35) * 0.36;
+    const calmFloor = 0.185 + Math.pow(intensity, 1.15) * 0.165;
     const ambScale = variant === 1 ? 0.68 : variant === 2 ? 0.92 : 1.0;
-    this.wAmbGain = calmFloor * (0.35 + u0ms / 18.0) * ambScale;
+    this.wAmbGain = calmFloor * (0.68 + Math.min(1.0, u0ms / 24.0) * 0.56) * ambScale;
 
     const d1 = 0.006;
     const Re1 = rhoOverMu * d1 * u100;
@@ -446,8 +446,8 @@ export class LittoralActorsProcessor extends AudioWorkletProcessor {
     const wireGate1 = Math.max(0, (u100 - 4.2) / 16.0);
     const wireGate2 = Math.max(0, (u1000 - 3.8) / 16.0);
     const wireMult = variant === 0 ? 1.0 : variant === 1 ? 0.28 : 0.0;
-    this.wWire1Gain = Math.pow(wireGate1, 1.55) * 0.145 * wireMult;
-    this.wWire2Gain = Math.pow(wireGate2, 1.45) * 0.16 * wireMult;
+    this.wWire1Gain = Math.pow(wireGate1, 1.55) * 0.13 * wireMult;
+    this.wWire2Gain = Math.pow(wireGate2, 1.45) * 0.145 * wireMult;
 
     const cavGate = 1.0 / (1.0 + Math.exp(-(u350 - 11.2) * 0.72));
     const cavFcL = 290 + Math.min(1, u350 / 24.0) * 640;
@@ -457,7 +457,7 @@ export class LittoralActorsProcessor extends AudioWorkletProcessor {
     this.tuneSvf(this.cavL2, cavFcL * 1.008, cavQ * 0.85);
     this.tuneSvf(this.cavR1, cavFcR, cavQ);
     this.tuneSvf(this.cavR2, cavFcR * 0.992, cavQ * 0.85);
-    const cavMult = variant === 0 ? 0.11 : variant === 1 ? 0.045 : 0.08;
+    const cavMult = variant === 0 ? 0.1 : variant === 1 ? 0.04 : 0.075;
     this.wCavGain = cavGate * Math.max(0, intensity - 0.25) * cavMult;
 
     const dGrass = 0.0025;
@@ -466,15 +466,16 @@ export class LittoralActorsProcessor extends AudioWorkletProcessor {
     const qGrass = 2.8 + 4.5 * Math.exp(-ReG / 2800);
     this.tuneSvf(this.grassL, fGrass, qGrass);
     this.tuneSvf(this.grassR, fGrass * 1.05, qGrass);
-    const folGate = Math.max(0, (u400 - 1.4) / 17.0);
-    const grassMult = variant === 1 ? 0.36 : variant === 0 ? 0.075 : 0.025;
-    const leafMult = variant === 1 ? 0.22 : variant === 0 ? 0.035 : 0.0;
-    this.wGrassGain = Math.pow(folGate, 1.2) * grassMult;
-    this.wLeafGain = Math.pow(folGate, 1.35) * leafMult;
+    const folGate = Math.max(0, (u400 - 0.9) / 17.5);
+    const folEnv = 0.18 + Math.pow(folGate, 1.05) * 0.82;
+    const grassMult = variant === 1 ? 0.28 : variant === 0 ? 0.065 : 0.025;
+    const leafMult = variant === 1 ? 0.17 : variant === 0 ? 0.03 : 0.0;
+    this.wGrassGain = folEnv * grassMult;
+    this.wLeafGain = Math.pow(folEnv, 1.15) * leafMult;
 
     const tblExcess = Math.max(0, (u0ms - (variant === 2 ? 5.5 : 9.8)) / 12.0);
-    const tblMult = variant === 2 ? 0.88 : variant === 0 ? 0.42 : 0.22;
-    this.wTblGain = Math.min(0.95, tblExcess * tblExcess * tblMult);
+    const tblMult = variant === 2 ? 0.78 : variant === 0 ? 0.36 : 0.2;
+    this.wTblGain = Math.min(0.85, tblExcess * tblExcess * tblMult);
   }
 
   private initGravel(): void {
@@ -1039,7 +1040,7 @@ export class LittoralActorsProcessor extends AudioWorkletProcessor {
 
           const oecOut = this.stepSvfBP(v.oecSvf, ptVal) * 0.72 + ptVal * 0.42;
           const beakOut = this.stepSvfHP(v.beakHp, oecOut);
-          drySig = this.stepSvfLP(v.isoLp, beakOut) * env * v.gain;
+          drySig = this.stepSvfLP(v.isoLp, beakOut) * env * v.gain * 3.2;
           v.t += dt;
         }
       }

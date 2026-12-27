@@ -843,7 +843,7 @@ export function spawnSandpiperPeeps(
     osc.frequency.exponentialRampToValueAtTime(base * 0.9, onset + 0.11);
 
     g.gain.setValueAtTime(0.0001, onset);
-    g.gain.linearRampToValueAtTime(0.088 * distAtten * (1 - i * 0.09), onset + 0.014);
+    g.gain.linearRampToValueAtTime(0.072 * distAtten * (1 - i * 0.09), onset + 0.014);
     g.gain.exponentialRampToValueAtTime(0.0001, onset + 0.12);
 
     osc.connect(lp);
@@ -898,7 +898,7 @@ export function spawnFallbackGullCall(
   bp.Q.value = 2.4;
   const g = ctx.createGain();
   g.gain.setValueAtTime(0.0001, time);
-  g.gain.linearRampToValueAtTime(0.22 * distanceAtten, time + 0.05);
+  g.gain.linearRampToValueAtTime(0.095 * distanceAtten, time + 0.05);
   g.gain.exponentialRampToValueAtTime(0.0001, time + dur);
 
   osc.connect(shaper);

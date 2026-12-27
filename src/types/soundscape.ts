@@ -6,7 +6,8 @@ export type SoundLayerId =
   | 'thunder'
   | 'birds'
   | 'gravel'
-  | 'foghorn';
+  | 'foghorn'
+  | 'bells';
 
 export type LayerVariant = 'a' | 'b' | 'c';
 

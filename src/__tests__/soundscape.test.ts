@@ -66,6 +66,7 @@ describe('soundscape presets and storm index', () => {
     expect(cloned.waves.level).toBe(90);
     expect(cloned.waves.variant).toBe('b');
     expect(cloned.puddles).toEqual({enabled: false, level: 48, intensity: 35, variant: 'a'});
+    expect(cloned.bells).toEqual({enabled: false, level: 38, intensity: 30, variant: 'a'});
     expect(Object.keys(cloned)).toHaveLength(LAYER_ORDER.length);
   });
 

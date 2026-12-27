@@ -102,6 +102,7 @@ export class CoastalAudioEngine {
   private thunderOutGain: GainNode | null = null;
   private birdsOutGain: GainNode | null = null;
   private foghornOutGain: GainNode | null = null;
+  private bellsOutGain: GainNode | null = null;
 
   private activeSources: AudioBufferSourceNode[] = [];
   private activeSporadicCleanups = new Map<AudioScheduledSourceNode, () => void>();
@@ -392,28 +393,31 @@ export class CoastalAudioEngine {
     } else if (id === 'foghorn') {
       const fi = this.mix.foghorn.intensity / 100;
       const v = this.mix.foghorn.variant || 'a';
-      const vIdx = v === 'b' ? 1 : v === 'c' ? 2 : 0;
       this.triggerFoghorn(now, fi, v);
+    } else if (id === 'bells') {
+      const bi = this.mix.bells.intensity / 100;
+      const v = this.mix.bells.variant || 'a';
+      const vIdx = v === 'b' ? 1 : v === 'c' ? 2 : 0;
       if (this.actorsWorklet) {
-        this.queueActorMessage(now + 0.36, {
+        this.queueActorMessage(now + 0.04, {
           type: 'bellStrike',
           tapper: Math.floor(Math.random() * 4),
-          velocity: 0.3 + fi * 0.14,
+          velocity: 0.3 + bi * 0.14,
           variant: vIdx,
         });
-        this.queueActorMessage(now + 0.9, {
+        this.queueActorMessage(now + 0.62, {
           type: 'bellStrike',
           tapper: (1 + Math.floor(Math.random() * 3)) % 4,
-          velocity: 0.2 + fi * 0.11,
+          velocity: 0.2 + bi * 0.11,
           variant: vIdx,
         });
-      } else if (this.foghornOutGain) {
+      } else if (this.bellsOutGain) {
         spawnHarborBellFallback(
           this.ctx,
           this.buffers,
-          this.foghornOutGain,
-          now + 1.1,
-          fi,
+          this.bellsOutGain,
+          now + 0.04,
+          bi,
           v,
           this.sporadicTracker,
         );
@@ -488,6 +492,7 @@ export class CoastalAudioEngine {
     this.thunderOutGain = null;
     this.birdsOutGain = null;
     this.foghornOutGain = null;
+    this.bellsOutGain = null;
     this.buffers = null;
     this.isInitialized = false;
   }
@@ -658,18 +663,29 @@ export class CoastalAudioEngine {
     this.foghornOutGain = ctx.createGain();
     this.foghornOutGain.gain.value = 0;
     const fogDry = ctx.createGain();
-    fogDry.gain.value = 0.44;
+    fogDry.gain.value = 0.56;
     const fogWet = ctx.createGain();
-    fogWet.gain.value = 0.92;
+    fogWet.gain.value = 1.05;
     this.foghornOutGain.connect(fogDry);
     fogDry.connect(this.masterHpf);
     this.foghornOutGain.connect(fogWet);
     fogWet.connect(this.reverbNode);
+
+    this.bellsOutGain = ctx.createGain();
+    this.bellsOutGain.gain.value = 0;
+    const bellsDry = ctx.createGain();
+    bellsDry.gain.value = 0.52;
+    const bellsWet = ctx.createGain();
+    bellsWet.gain.value = 0.88;
+    this.bellsOutGain.connect(bellsDry);
+    bellsDry.connect(this.masterHpf);
+    this.bellsOutGain.connect(bellsWet);
+    bellsWet.connect(this.reverbNode);
     if (this.actorsWorklet) {
       const bellBus = ctx.createGain();
       bellBus.gain.value = 0.92;
       this.actorsWorklet.connect(bellBus, 2);
-      bellBus.connect(this.foghornOutGain);
+      bellBus.connect(this.bellsOutGain);
     }
   }
 
@@ -1083,12 +1099,17 @@ export class CoastalAudioEngine {
     const toGain = (enabled: boolean, level: number, scale: number) =>
       enabled ? Math.pow(level / 100, 1.35) * scale : 0;
 
-    // 1. Waves parameters per variant
+    // 1. Waves parameters per variant (A/B/C loudness-matched to ~-28 LUFS at 70%/50%)
     if (this.wavesNodes) {
       const w = this.mix.waves;
       const wi = w.intensity / 100;
       const v = w.variant || 'a';
-      this.wavesNodes.outGain.gain.setTargetAtTime(toGain(w.enabled, w.level, 0.94), now, tau);
+      const waveVarTrim = v === 'c' ? 0.82 : 1.0;
+      this.wavesNodes.outGain.gain.setTargetAtTime(
+        toGain(w.enabled, w.level, 0.94 * waveVarTrim),
+        now,
+        tau,
+      );
       this.setLiquidParamStepped('foamEnabled', w.enabled && w.level > 0 ? 1 : 0, now);
 
       if (v === 'c') {
@@ -1115,13 +1136,18 @@ export class CoastalAudioEngine {
       }
     }
 
-    // 2. Rain parameters per variant
+    // 2. Rain parameters per variant (A/B/C loudness-matched to ~-28 LUFS at 70%/50%)
     if (this.rainNodes) {
       const r = this.mix.rain;
       const ri = r.intensity / 100;
       const v = r.variant || 'a';
       const rVarIdx = v === 'b' ? 1 : v === 'c' ? 2 : 0;
-      this.rainNodes.outGain.gain.setTargetAtTime(toGain(r.enabled, r.level, 0.72), now, tau);
+      const rainVarTrim = v === 'c' ? 1.62 : v === 'b' ? 1.06 : 1.0;
+      this.rainNodes.outGain.gain.setTargetAtTime(
+        toGain(r.enabled, r.level, 0.96 * rainVarTrim),
+        now,
+        tau,
+      );
       this.rainNodes.subHp.frequency.setTargetAtTime(v === 'c' ? 115 : 200, now, tau);
       this.setLiquidParamStepped('rainEnabled', r.enabled && r.level > 0 ? 1 : 0, now);
       this.setLiquidParamStepped('rainVariant', rVarIdx, now);
@@ -1147,13 +1173,18 @@ export class CoastalAudioEngine {
       }
     }
 
-    // 2b. Dedicated Rain Puddles parameters per variant
+    // 2b. Dedicated Rain Puddles parameters per variant (matched to ~-34 LUFS sparse detail bed)
     if (this.puddlesNodes) {
       const p = this.mix.puddles;
       const pi = p.intensity / 100;
       const v = p.variant || 'a';
       const pVarIdx = v === 'b' ? 1 : v === 'c' ? 2 : 0;
-      this.puddlesNodes.outGain.gain.setTargetAtTime(toGain(p.enabled, p.level, 0.78), now, tau);
+      const puddleVarTrim = v === 'a' ? 2.6 : v === 'c' ? 1.24 : 1.0;
+      this.puddlesNodes.outGain.gain.setTargetAtTime(
+        toGain(p.enabled, p.level, 1.94 * puddleVarTrim),
+        now,
+        tau,
+      );
       this.setLiquidParamStepped('puddleVariant', pVarIdx, now);
 
       if (v === 'b') {
@@ -1171,12 +1202,17 @@ export class CoastalAudioEngine {
       }
     }
 
-    // 3. Wind master level + off-thread actors worklet params
-    const windVarIdx =
-      (this.mix.wind.variant || 'a') === 'b' ? 1 : (this.mix.wind.variant || 'a') === 'c' ? 2 : 0;
+    // 3. Wind master level + off-thread actors worklet params (A/B/C matched to ~-28.5 LUFS)
+    const windVar = this.mix.wind.variant || 'a';
+    const windVarIdx = windVar === 'b' ? 1 : windVar === 'c' ? 2 : 0;
     if (this.windNodes) {
       const wi = this.mix.wind;
-      this.windNodes.outGain.gain.setTargetAtTime(toGain(wi.enabled, wi.level, 0.78), now, tau);
+      const windVarTrim = windVar === 'b' ? 0.74 : windVar === 'c' ? 1.34 : 1.0;
+      this.windNodes.outGain.gain.setTargetAtTime(
+        toGain(wi.enabled, wi.level, 1.36 * windVarTrim),
+        now,
+        tau,
+      );
     }
     this.setActorsParamStepped(
       'windEnabled',
@@ -1186,18 +1222,19 @@ export class CoastalAudioEngine {
     this.setActorsParam('windIntensity', this.mix.wind.intensity / 100, now, tau);
     this.setActorsParamStepped('windVariant', windVarIdx, now);
 
-    // 4. Shoreline Gravel per variant
-    const gravVarIdx =
-      (this.mix.gravel.variant || 'a') === 'b'
-        ? 1
-        : (this.mix.gravel.variant || 'a') === 'c'
-          ? 2
-          : 0;
+    // 4. Shoreline Gravel per variant (tamed & A/B/C matched to ~-28 LUFS integrated)
+    const gravVar = this.mix.gravel.variant || 'a';
+    const gravVarIdx = gravVar === 'b' ? 1 : gravVar === 'c' ? 2 : 0;
     if (this.gravelNodes) {
       const g = this.mix.gravel;
       const gi = g.intensity / 100;
       const v = g.variant || 'a';
-      this.gravelNodes.outGain.gain.setTargetAtTime(toGain(g.enabled, g.level, 0.78), now, tau);
+      const gravVarTrim = v === 'b' ? 1.17 : v === 'c' ? 2.72 : 1.0;
+      this.gravelNodes.outGain.gain.setTargetAtTime(
+        toGain(g.enabled, g.level, 0.37 * gravVarTrim),
+        now,
+        tau,
+      );
 
       if (this.gravelNodes.shingleFilter && this.gravelNodes.rattleFilter) {
         if (v === 'b') {
@@ -1223,14 +1260,27 @@ export class CoastalAudioEngine {
     this.setActorsParam('gravelIntensity', this.mix.gravel.intensity / 100, now, tau);
     this.setActorsParamStepped('gravelVariant', gravVarIdx, now);
 
+    // 5. Thunder (A/B/C matched to ~-25 LUFS active strike core)
     if (this.thunderOutGain) {
       const th = this.mix.thunder;
-      this.thunderOutGain.gain.setTargetAtTime(toGain(th.enabled, th.level, 0.96), now, tau);
+      const thVarTrim = (th.variant || 'a') === 'c' ? 1.48 : (th.variant || 'a') === 'b' ? 0.98 : 1.0;
+      this.thunderOutGain.gain.setTargetAtTime(
+        toGain(th.enabled, th.level, 0.96 * thVarTrim),
+        now,
+        tau,
+      );
     }
 
+    // 6. Seagulls & Birds (boosted & A/B/C matched to ~-30.5 LUFS active call)
     if (this.birdsOutGain) {
       const b = this.mix.birds;
-      this.birdsOutGain.gain.setTargetAtTime(toGain(b.enabled, b.level, 0.64), now, tau);
+      const bVar = b.variant || 'a';
+      const birdVarTrim = bVar === 'c' ? 1.54 : bVar === 'b' ? 1.18 : 1.0;
+      this.birdsOutGain.gain.setTargetAtTime(
+        toGain(b.enabled, b.level, 1.92 * birdVarTrim),
+        now,
+        tau,
+      );
     }
     this.setActorsParamStepped(
       'birdsEnabled',
@@ -1238,23 +1288,37 @@ export class CoastalAudioEngine {
       now,
     );
 
+    // 7. Pneumatic Foghorn (A/B/C matched to ~-27 LUFS active blast)
     if (this.foghornOutGain) {
       const f = this.mix.foghorn;
-      this.foghornOutGain.gain.setTargetAtTime(toGain(f.enabled, f.level, 0.78), now, tau);
+      const fVar = f.variant || 'a';
+      const fogVarTrim = fVar === 'c' ? 1.82 : fVar === 'b' ? 1.11 : 1.0;
+      this.foghornOutGain.gain.setTargetAtTime(
+        toGain(f.enabled, f.level, 0.95 * fogVarTrim),
+        now,
+        tau,
+      );
     }
-    const fogVarIdx =
-      (this.mix.foghorn.variant || 'a') === 'b'
-        ? 1
-        : (this.mix.foghorn.variant || 'a') === 'c'
-          ? 2
-          : 0;
+
+    // 8. Cast-Bronze Harbor Bells (independent layer, A/B/C matched to ~-27.5 LUFS active toll)
+    const bellVar = this.mix.bells.variant || 'a';
+    const bellVarIdx = bellVar === 'b' ? 1 : bellVar === 'c' ? 2 : 0;
+    if (this.bellsOutGain) {
+      const bl = this.mix.bells;
+      const bellVarTrim = bellVar === 'b' ? 0.93 : bellVar === 'c' ? 1.11 : 1.0;
+      this.bellsOutGain.gain.setTargetAtTime(
+        toGain(bl.enabled, bl.level, 0.36 * bellVarTrim),
+        now,
+        tau,
+      );
+    }
     this.setActorsParamStepped(
       'bellEnabled',
-      this.mix.foghorn.enabled && this.mix.foghorn.level > 0 ? 1 : 0,
+      this.mix.bells.enabled && this.mix.bells.level > 0 ? 1 : 0,
       now,
     );
-    this.setActorsParam('bellIntensity', this.mix.foghorn.intensity / 100, now, tau);
-    this.setActorsParamStepped('bellVariant', fogVarIdx, now);
+    this.setActorsParam('bellIntensity', this.mix.bells.intensity / 100, now, tau);
+    this.setActorsParamStepped('bellVariant', bellVarIdx, now);
   }
 
   private schedulerTick(): void {
@@ -1844,20 +1908,11 @@ export class CoastalAudioEngine {
       }
     }
 
-    // 7. Pneumatic Foghorns & Cast-Bronze Harbor Bell Buoy
+    // 7. Pneumatic Foghorns
     const fogCfg = this.mix.foghorn;
     if (fogCfg.enabled && fogCfg.level > 0) {
       const fi = fogCfg.intensity / 100;
       const fogVar: LayerVariant = fogCfg.variant || 'a';
-      const fogVarIdx = fogVar === 'b' ? 1 : fogVar === 'c' ? 2 : 0;
-      const seaSwellDrive = wavesCfg.enabled
-        ? Math.min(1, 0.16 + wi * 0.48 + waveEnergy * 0.42)
-        : 0.2 + fi * 0.56;
-
-      this.setActorsParamStepped('bellEnabled', 1, now);
-      this.setActorsParam('bellIntensity', fi, now, 0.18);
-      this.setActorsParamStepped('bellVariant', fogVarIdx, now);
-      this.setActorsParam('seaSwell', seaSwellDrive, now, 0.2);
 
       if (now >= this.nextFoghornAt) {
         const fogCost = 1.0;
@@ -1902,19 +1957,35 @@ export class CoastalAudioEngine {
           }
         }
       }
+    }
 
-      if (!this.actorsWorklet && this.foghornOutGain && now >= this.nextBellAt) {
+    // 8. Cast-Bronze Harbor Bell Buoy (independent layer)
+    const bellsCfg = this.mix.bells;
+    if (bellsCfg.enabled && bellsCfg.level > 0) {
+      const bi = bellsCfg.intensity / 100;
+      const bellVar: LayerVariant = bellsCfg.variant || 'a';
+      const bellVarIdx = bellVar === 'b' ? 1 : bellVar === 'c' ? 2 : 0;
+      const seaSwellDrive = wavesCfg.enabled
+        ? Math.min(1, 0.16 + wi * 0.48 + waveEnergy * 0.42)
+        : 0.2 + bi * 0.56;
+
+      this.setActorsParamStepped('bellEnabled', 1, now);
+      this.setActorsParam('bellIntensity', bi, now, 0.18);
+      this.setActorsParamStepped('bellVariant', bellVarIdx, now);
+      this.setActorsParam('seaSwell', seaSwellDrive, now, 0.2);
+
+      if (!this.actorsWorklet && this.bellsOutGain && now >= this.nextBellAt) {
         spawnHarborBellFallback(
           this.ctx,
           this.buffers,
-          this.foghornOutGain,
+          this.bellsOutGain,
           now,
-          fi,
-          fogVar,
+          bi,
+          bellVar,
           this.sporadicTracker,
         );
-        const minGap = 7.5 - fi * 3.8;
-        const maxGap = 16 - fi * 7.5;
+        const minGap = 7.5 - bi * 3.8;
+        const maxGap = 16 - bi * 7.5;
         this.nextBellAt = now + minGap + Math.random() * Math.max(2.5, maxGap - minGap);
       }
     } else {

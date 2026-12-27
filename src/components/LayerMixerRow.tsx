@@ -6,6 +6,7 @@ import {
   CloudRain,
   Droplets,
   Layers,
+  Megaphone,
   Volume2,
   Waves,
   Wind,
@@ -35,11 +36,12 @@ const LAYER_ICONS: Record<SoundLayerId, React.ComponentType<{className?: string}
   thunder: CloudLightning,
   birds: Bird,
   gravel: Layers,
-  foghorn: Bell,
+  foghorn: Megaphone,
+  bells: Bell,
 };
 
 const VARIANTS: LayerVariant[] = ['a', 'b', 'c'];
-const SPORADIC_LAYERS: SoundLayerId[] = ['thunder', 'birds', 'foghorn'];
+const SPORADIC_LAYERS: SoundLayerId[] = ['thunder', 'birds', 'foghorn', 'bells'];
 
 export const LayerMixerRow: React.FC<LayerMixerRowProps> = React.memo(({
   id,
