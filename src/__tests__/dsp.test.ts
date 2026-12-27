@@ -3,6 +3,8 @@ import {
   computeModePoleRadius,
   createBrassCurves,
   crossfadeLoopEdges,
+  expDecayCoeff,
+  onePoleAlpha,
   strouhalNumber,
 } from '../audio/dspMath';
 
@@ -18,7 +20,7 @@ describe('physical DSP math helpers', () => {
   });
 
   it('guarantees strictly stable float32-safe pole radii (0 < r < 1) across T60 and sample rates', () => {
-    const sampleRates = [44100, 48000, 96000];
+    const sampleRates = [24000, 44100, 48000, 96000];
     const t60Values = [0.05, 0.5, 4.0, 12.0, 30.0];
     for (const sr of sampleRates) {
       for (const t60 of t60Values) {
@@ -32,6 +34,35 @@ describe('physical DSP math helpers', () => {
         expect(Math.fround(r)).toBeLessThan(1);
       }
     }
+  });
+
+  it('computes sample-rate-invariant onePoleAlpha and expDecayCoeff across 24 kHz to 96 kHz', () => {
+    const sampleRates = [24000, 44100, 48000, 96000];
+    const tauSec = 0.025;
+    const cutoffHz = 120;
+
+    for (const sr of sampleRates) {
+      const coeff = expDecayCoeff(tauSec, sr);
+      expect(coeff).toBeGreaterThan(0);
+      expect(coeff).toBeLessThan(1);
+      // After tauSec seconds (tauSec * sr samples), amplitude should decay to ~1/e
+      const residual = Math.pow(coeff, tauSec * sr);
+      expect(residual).toBeCloseTo(Math.exp(-1), 5);
+
+      const alpha = onePoleAlpha(cutoffHz, sr);
+      expect(alpha).toBeGreaterThan(0);
+      expect(alpha).toBeLessThan(1);
+      // Step response after 1/(2*pi*fc) seconds should reach ~1 - 1/e regardless of sr
+      const steps = sr / (2 * Math.PI * cutoffHz);
+      const stepResp = 1 - Math.pow(1 - alpha, steps);
+      expect(stepResp).toBeCloseTo(1 - Math.exp(-1), 4);
+    }
+
+    // Degenerate/tiny inputs remain strictly bounded and finite
+    expect(expDecayCoeff(0, 48000)).toBeGreaterThan(0);
+    expect(expDecayCoeff(0, 48000)).toBeLessThan(1);
+    expect(onePoleAlpha(0, 48000)).toBeGreaterThan(0);
+    expect(onePoleAlpha(100000, 24000)).toBeLessThan(1);
   });
 
   it('crossfades loop edges smoothly without NaN or clipping', () => {

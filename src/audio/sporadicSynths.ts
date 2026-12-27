@@ -668,9 +668,11 @@ export function spawnThunderEvent(
   const rumblerEnv = ctx.createGain();
   const rumblerPeak =
     (variant === 'c' ? 0.48 : 0.42 + intensity * 0.36) * (0.9 + inversionFactor * 0.25);
+  const peakAt = start + 0.42 + distKm * 0.08;
+  const midAt = Math.min(start + rumblerDur * 0.55, Math.max(peakAt + 0.8, start + 1.8));
   rumblerEnv.gain.setValueAtTime(0.0001, start);
-  rumblerEnv.gain.linearRampToValueAtTime(rumblerPeak, start + 0.42 + distKm * 0.08);
-  rumblerEnv.gain.setTargetAtTime(rumblerPeak * 0.52, start + 1.8, rumblerDur * 0.22);
+  rumblerEnv.gain.linearRampToValueAtTime(rumblerPeak, peakAt);
+  rumblerEnv.gain.exponentialRampToValueAtTime(Math.max(0.0001, rumblerPeak * 0.52), midAt);
   rumblerEnv.gain.exponentialRampToValueAtTime(0.0001, start + rumblerDur);
 
   const rumblerPan = ctx.createStereoPanner();
@@ -948,7 +950,9 @@ export function spawnFoghornEvent(
   driftLfo.type = 'sine';
   driftLfo.frequency.value = 1.4 + Math.random() * 1.1;
   const driftDepth = ctx.createGain();
-  driftDepth.gain.value = 0.016;
+  driftDepth.gain.setValueAtTime(0.016, time);
+  driftDepth.gain.setValueAtTime(0.016, time + dur);
+  driftDepth.gain.linearRampToValueAtTime(0, time + dur + Math.min(0.06, releaseDur * 0.5));
 
   const envGain = ctx.createGain();
   const peak = (variant === 'c' ? 0.25 : 0.34) + intensity * 0.11;

@@ -160,6 +160,7 @@ export const LayerMixerRow: React.FC<LayerMixerRowProps> = React.memo(({
             <button
               key={vKey}
               type="button"
+              aria-pressed={isSelected}
               onClick={() => onVariantChange(id, vKey)}
               className="min-h-[38px] rounded-lg px-2 text-xs font-medium transition-colors truncate whitespace-nowrap cursor-pointer"
               style={{
@@ -230,7 +231,7 @@ export const LayerMixerRow: React.FC<LayerMixerRowProps> = React.memo(({
             className="coastal-slider"
             style={
               {
-                '--slider-pct': `${shownIntensity}%`,
+                '--slider-pct': `${config.intensity}%`,
               } as React.CSSProperties
             }
           />

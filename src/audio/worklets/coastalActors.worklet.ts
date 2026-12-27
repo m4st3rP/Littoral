@@ -1,4 +1,4 @@
-import {computeModePoleRadius, strouhalNumber} from '../dspMath';
+import {computeModePoleRadius, expDecayCoeff, onePoleAlpha, strouhalNumber} from '../dspMath';
 
 interface SvfState {
   ic1: number;
@@ -41,6 +41,7 @@ interface BirdVoice {
   dopBuf: Float32Array;
   dopWr: number;
   lastDelaySamp: number;
+  lastAtten: number;
   x0: number;
   vx: number;
   y0: number;
@@ -76,6 +77,7 @@ interface BirdCallMessage {
   z0?: number;
   panStart?: number;
   panEnd?: number;
+  delaySec?: number;
 }
 
 interface BellStrikeMessage {
@@ -83,9 +85,15 @@ interface BellStrikeMessage {
   tapper?: number;
   velocity?: number;
   variant?: number;
+  delaySec?: number;
 }
 
-type ActorPortMessage = BirdCallMessage | BellStrikeMessage;
+interface ClearQueueMessage {
+  type: 'clearQueue';
+}
+
+type SchedulableActorMessage = BirdCallMessage | BellStrikeMessage;
+type ActorPortMessage = SchedulableActorMessage | ClearQueueMessage;
 
 /**
  * Typed AudioWorkletProcessor ('littoral-actors-processor') implementing:
@@ -128,7 +136,11 @@ class LittoralActorsProcessor extends AudioWorkletProcessor {
   private readonly ctrlStep = Math.max(1, Math.round(sampleRate / 200));
   private ctrlCounter = 0;
   private readonly ctrlDt = this.ctrlStep / sampleRate;
+  private readonly trachLpAlpha = onePoleAlpha(5800, sampleRate);
+  private readonly soundLevelDecay = expDecayCoeff(0.00064, sampleRate);
+  private readonly clankDecay = expDecayCoeff(0.0009, sampleRate);
   private simTime = 17.3;
+  private pendingEvents: Array<{remSamples: number; msg: SchedulableActorMessage}> = [];
 
   // Smooth internal per-output click-free gates (avoid hard zero cutoffs)
   private windGate = 0;
@@ -203,6 +215,8 @@ class LittoralActorsProcessor extends AudioWorkletProcessor {
   private readonly gSizes = [0.24, 0.48, 0.85];
   private gVel = 0;
   private gActiveGain = 0;
+  private lastGravVar = -1;
+  private lastGravI = -1;
 
   // Bell buoy state
   private readonly bRatios = new Float32Array([
@@ -270,12 +284,30 @@ class LittoralActorsProcessor extends AudioWorkletProcessor {
     this.port.onmessage = (ev: MessageEvent<ActorPortMessage>) => {
       const msg = ev.data;
       if (!msg || !msg.type) return;
-      if (msg.type === 'bellStrike') {
-        this.triggerBellStrike(msg.tapper ?? 0, msg.velocity ?? 0.32, msg.variant ?? 0);
-      } else if (msg.type === 'birdCall') {
-        this.triggerBirdCall(msg);
+      if (msg.type === 'clearQueue') {
+        this.pendingEvents.length = 0;
+        return;
       }
+      const delaySec = typeof msg.delaySec === 'number' && Number.isFinite(msg.delaySec) ? msg.delaySec : 0;
+      if (delaySec > 0.001) {
+        if (this.pendingEvents.length < 64) {
+          this.pendingEvents.push({
+            remSamples: Math.round(delaySec * sampleRate),
+            msg,
+          });
+        }
+        return;
+      }
+      this.dispatchActorMessage(msg);
     };
+  }
+
+  private dispatchActorMessage(msg: SchedulableActorMessage): void {
+    if (msg.type === 'bellStrike') {
+      this.triggerBellStrike(msg.tapper ?? 0, msg.velocity ?? 0.32, msg.variant ?? 0);
+    } else if (msg.type === 'birdCall') {
+      this.triggerBirdCall(msg);
+    }
   }
 
   private randL(): number {
@@ -497,42 +529,46 @@ class LittoralActorsProcessor extends AudioWorkletProcessor {
     this.tuneSvf(this.gravExpLpL, expFc, 0.65);
     this.tuneSvf(this.gravExpLpR, expFc * 1.03, 0.65);
 
-    if (variant === 2) {
-      this.gSizes[0] = 0.55;
-      this.gSizes[1] = 0.78;
-      this.gSizes[2] = 1.05;
-      this.tuneSvf(this.cResA[0], 1120 - intensity * 240, 8.5);
-      this.tuneSvf(this.cResB[0], 1680 - intensity * 320, 10.0);
-      this.tuneSvf(this.cResA[1], 740 - intensity * 160, 9.5);
-      this.tuneSvf(this.cResB[1], 1180 - intensity * 210, 11.0);
-      this.tuneSvf(this.cResA[2], 460 - intensity * 90, 10.5);
-      this.tuneSvf(this.cResB[2], 790 - intensity * 140, 11.5);
-      this.tuneSvf(this.phismL, 2200, 3.6);
-      this.tuneSvf(this.phismR, 2650, 3.8);
-    } else if (variant === 1) {
-      this.gSizes[0] = 0.34;
-      this.gSizes[1] = 0.52;
-      this.gSizes[2] = 0.74;
-      this.tuneSvf(this.cResA[0], 2650 - intensity * 420, 11.0);
-      this.tuneSvf(this.cResB[0], 3850 - intensity * 550, 12.0);
-      this.tuneSvf(this.cResA[1], 1780 - intensity * 300, 10.5);
-      this.tuneSvf(this.cResB[1], 2720 - intensity * 420, 11.5);
-      this.tuneSvf(this.cResA[2], 1180 - intensity * 220, 9.5);
-      this.tuneSvf(this.cResB[2], 1840 - intensity * 310, 10.5);
-      this.tuneSvf(this.phismL, 3600, 3.8);
-      this.tuneSvf(this.phismR, 4300, 4.0);
-    } else {
-      this.gSizes[0] = 0.22;
-      this.gSizes[1] = 0.4;
-      this.gSizes[2] = 0.62;
-      this.tuneSvf(this.cResA[0], 3650 - intensity * 600, 7.5);
-      this.tuneSvf(this.cResB[0], 5150 - intensity * 750, 8.5);
-      this.tuneSvf(this.cResA[1], 2350 - intensity * 420, 8.5);
-      this.tuneSvf(this.cResB[1], 3500 - intensity * 560, 9.5);
-      this.tuneSvf(this.cResA[2], 1450 - intensity * 280, 9.0);
-      this.tuneSvf(this.cResB[2], 2220 - intensity * 380, 10.0);
-      this.tuneSvf(this.phismL, 4800, 3.4);
-      this.tuneSvf(this.phismR, 5600, 3.6);
+    if (variant !== this.lastGravVar || Math.abs(intensity - this.lastGravI) > 0.005) {
+      this.lastGravVar = variant;
+      this.lastGravI = intensity;
+      if (variant === 2) {
+        this.gSizes[0] = 0.55;
+        this.gSizes[1] = 0.78;
+        this.gSizes[2] = 1.05;
+        this.tuneSvf(this.cResA[0], 1120 - intensity * 240, 8.5);
+        this.tuneSvf(this.cResB[0], 1680 - intensity * 320, 10.0);
+        this.tuneSvf(this.cResA[1], 740 - intensity * 160, 9.5);
+        this.tuneSvf(this.cResB[1], 1180 - intensity * 210, 11.0);
+        this.tuneSvf(this.cResA[2], 460 - intensity * 90, 10.5);
+        this.tuneSvf(this.cResB[2], 790 - intensity * 140, 11.5);
+        this.tuneSvf(this.phismL, 2200, 3.6);
+        this.tuneSvf(this.phismR, 2650, 3.8);
+      } else if (variant === 1) {
+        this.gSizes[0] = 0.34;
+        this.gSizes[1] = 0.52;
+        this.gSizes[2] = 0.74;
+        this.tuneSvf(this.cResA[0], 2650 - intensity * 420, 11.0);
+        this.tuneSvf(this.cResB[0], 3850 - intensity * 550, 12.0);
+        this.tuneSvf(this.cResA[1], 1780 - intensity * 300, 10.5);
+        this.tuneSvf(this.cResB[1], 2720 - intensity * 420, 11.5);
+        this.tuneSvf(this.cResA[2], 1180 - intensity * 220, 9.5);
+        this.tuneSvf(this.cResB[2], 1840 - intensity * 310, 10.5);
+        this.tuneSvf(this.phismL, 3600, 3.8);
+        this.tuneSvf(this.phismR, 4300, 4.0);
+      } else {
+        this.gSizes[0] = 0.22;
+        this.gSizes[1] = 0.4;
+        this.gSizes[2] = 0.62;
+        this.tuneSvf(this.cResA[0], 3650 - intensity * 600, 7.5);
+        this.tuneSvf(this.cResB[0], 5150 - intensity * 750, 8.5);
+        this.tuneSvf(this.cResA[1], 2350 - intensity * 420, 8.5);
+        this.tuneSvf(this.cResB[1], 3500 - intensity * 560, 9.5);
+        this.tuneSvf(this.cResA[2], 1450 - intensity * 280, 9.0);
+        this.tuneSvf(this.cResB[2], 2220 - intensity * 380, 10.0);
+        this.tuneSvf(this.phismL, 4800, 3.4);
+        this.tuneSvf(this.phismR, 5600, 3.6);
+      }
     }
 
     this.shakeEnergy =
@@ -713,6 +749,7 @@ class LittoralActorsProcessor extends AudioWorkletProcessor {
         dopBuf: new Float32Array(4096),
         dopWr: 0,
         lastDelaySamp: 4,
+        lastAtten: 1,
         x0: -8,
         vx: 12.2,
         y0: 26,
@@ -765,6 +802,7 @@ class LittoralActorsProcessor extends AudioWorkletProcessor {
 
     v.dopBuf.fill(0);
     v.lastDelaySamp = 4.0;
+    v.lastAtten = 1.0;
     v.vx = cfg.vx ?? 12.0;
     v.x0 = cfg.x0 ?? -v.vx * v.dur * 0.5;
     v.y0 = cfg.y0 ?? 26.0;
@@ -825,26 +863,41 @@ class LittoralActorsProcessor extends AudioWorkletProcessor {
     const beta1 = this.computeBirdBeta(v, uEnd);
     const betaStep = (beta1 - beta0) / n;
 
-    const xPos0 = v.x0 + v.vx * v.t;
-    const xPos1 = v.x0 + v.vx * (v.t + n * dt);
-    const rDist0 = Math.sqrt(xPos0 * xPos0 + v.y0 * v.y0 + v.z0 * v.z0);
-    const rDist1 = Math.sqrt(xPos1 * xPos1 + v.y0 * v.y0 + v.z0 * v.z0);
-    const delay0 = Math.max(2.0, Math.min(3900.0, ((rDist0 - v.rMin) / 343.0) * sampleRate + 4.0));
-    const delay1 = Math.max(2.0, Math.min(3900.0, ((rDist1 - v.rMin) / 343.0) * sampleRate + 4.0));
-    const delayStep = (delay1 - delay0) / n;
+    let delay0: number;
+    let delayStep: number;
+    let atten0: number;
+    let attenStep: number;
+    if (v.draining) {
+      delay0 = v.lastDelaySamp;
+      delayStep = 0;
+      atten0 = v.lastAtten;
+      attenStep = 0;
+    } else {
+      const xPos0 = v.x0 + v.vx * v.t;
+      const xPos1 = v.x0 + v.vx * (v.t + n * dt);
+      const rDist0 = Math.sqrt(xPos0 * xPos0 + v.y0 * v.y0 + v.z0 * v.z0);
+      const rDist1 = Math.sqrt(xPos1 * xPos1 + v.y0 * v.y0 + v.z0 * v.z0);
+      delay0 = Math.max(2.0, Math.min(3900.0, ((rDist0 - v.rMin) / 343.0) * sampleRate + 4.0));
+      const delay1 = Math.max(
+        2.0,
+        Math.min(3900.0, ((rDist1 - v.rMin) / 343.0) * sampleRate + 4.0),
+      );
+      delayStep = (delay1 - delay0) / n;
 
-    const atten0 = v.rMin / Math.max(10.0, rDist0);
-    const atten1 = v.rMin / Math.max(10.0, rDist1);
-    const attenStep = (atten1 - atten0) / n;
+      atten0 = v.rMin / Math.max(10.0, rDist0);
+      const atten1 = v.rMin / Math.max(10.0, rDist1);
+      attenStep = (atten1 - atten0) / n;
+    }
 
     const panMid = v.panStart + (v.panEnd - v.panStart) * (0.5 * (uStart + uEnd));
     const th = (Math.max(-0.92, Math.min(0.92, panMid)) * 0.5 + 0.5) * 1.5707963;
     const panL = Math.cos(th);
     const panR = Math.sin(th);
 
-    const h = dt / 3.0;
     const g1 = v.gamma1;
     const g2 = v.gamma2;
+    const substeps = Math.max(3, Math.ceil((Math.max(g1, g2) * dt) / 0.12));
+    const h = dt / substeps;
     const g1Sq = g1 * g1;
     const g2Sq = g2 * g2;
     const eps = v.eps;
@@ -876,7 +929,7 @@ class LittoralActorsProcessor extends AudioWorkletProcessor {
           let x2 = v.x2;
           let y2 = v.y2;
 
-          for (let s = 0; s < 3; s++) {
+          for (let s = 0; s < substeps; s++) {
             const dx1_1 = y1;
             const dy1_1 =
               (alpha + beta * x1 + x1 * x1 - x1 * x1 * x1) * g1Sq -
@@ -957,7 +1010,7 @@ class LittoralActorsProcessor extends AudioWorkletProcessor {
 
           const rdIdx = (v.trachWr - v.trachDelay + 256) & 255;
           const reflected = v.trachBuf[rdIdx];
-          v.trachLp += 0.58 * (reflected - v.trachLp);
+          v.trachLp += this.trachLpAlpha * (reflected - v.trachLp);
           const piVal = uSrc - v.trachRefl * v.trachLp;
           v.trachBuf[v.trachWr] = piVal;
           const halfIdx = (v.trachWr - (v.trachDelay >> 1) + 256) & 255;
@@ -974,6 +1027,7 @@ class LittoralActorsProcessor extends AudioWorkletProcessor {
       // Feed Doppler line (either drySig or 0 during tail drain)
       v.dopBuf[v.dopWr] = drySig;
       v.lastDelaySamp = delaySamp;
+      v.lastAtten = atten;
       const dopOut = this.readHermiteDoppler(v, delaySamp) * atten * gate;
       v.dopWr = (v.dopWr + 1) & 4095;
 
@@ -987,11 +1041,12 @@ class LittoralActorsProcessor extends AudioWorkletProcessor {
           v.draining = false;
           break;
         }
+      } else {
+        beta += betaStep;
+        delaySamp += delayStep;
+        atten += attenStep;
       }
 
-      beta += betaStep;
-      delaySamp += delayStep;
-      atten += attenStep;
       gate += gateStep;
     }
   }
@@ -1037,6 +1092,27 @@ class LittoralActorsProcessor extends AudioWorkletProcessor {
     const bR = outBell?.[1];
     const sL = outBird?.[0];
     const sR = outBird?.[1];
+
+    // Sample-accurate off-thread event queue (bird cadences & bell strikes)
+    if (this.pendingEvents.length > 0) {
+      let writeIdx = 0;
+      for (let i = 0; i < this.pendingEvents.length; i++) {
+        const item = this.pendingEvents[i];
+        if (
+          (item.msg.type === 'birdCall' && birdsTarget === 0) ||
+          (item.msg.type === 'bellStrike' && bellTarget === 0)
+        ) {
+          continue;
+        }
+        item.remSamples -= n;
+        if (item.remSamples <= 0) {
+          this.dispatchActorMessage(item.msg);
+        } else {
+          this.pendingEvents[writeIdx++] = item;
+        }
+      }
+      this.pendingEvents.length = writeIdx;
+    }
 
     // Zero bird output buffers before accumulating polyphonic voices
     if (sL) sL.fill(0);
@@ -1230,8 +1306,8 @@ class LittoralActorsProcessor extends AudioWorkletProcessor {
         if (this.randR() < saltProb) {
           this.soundLevelR += this.shakeEnergy * (0.4 + 0.6 * this.randR());
         }
-        this.soundLevelL *= 0.965;
-        this.soundLevelR *= 0.965;
+        this.soundLevelL *= this.soundLevelDecay;
+        this.soundLevelR *= this.soundLevelDecay;
         const phL = this.stepSvfBP(this.phismL, (this.randL() * 2.0 - 1.0) * this.soundLevelL) * 0.34;
         const phR = this.stepSvfBP(this.phismR, (this.randR() * 2.0 - 1.0) * this.soundLevelR) * 0.34;
 
@@ -1262,7 +1338,7 @@ class LittoralActorsProcessor extends AudioWorkletProcessor {
         if (this.clankRem > 0) {
           clank = this.stepSvfBP(this.clankBp, (this.randE() * 2.0 - 1.0) * this.clankAmp);
           this.clankRem--;
-          this.clankAmp *= 0.975;
+          this.clankAmp *= this.clankDecay;
         }
 
         const isChoked = this.bellChokeSamples > 0;

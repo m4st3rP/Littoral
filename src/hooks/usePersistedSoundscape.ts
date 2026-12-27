@@ -38,12 +38,12 @@ export function loadPersistedState(): PersistedState {
     const mergedLayers = parsed.layers
       ? cloneMix({...fallback.layers, ...parsed.layers})
       : fallback.layers;
-    const validSpeed =
-      parsed.drift?.speed === 'gentle' ||
-      parsed.drift?.speed === 'natural' ||
-      parsed.drift?.speed === 'dramatic'
-        ? parsed.drift.speed
+    const parseDriftSpeed = (speed: unknown): WeatherDriftState['speed'] =>
+      speed === 'gentle' || speed === 'natural' || speed === 'dramatic'
+        ? speed
         : fallback.drift.speed;
+
+    const validSpeed = parseDriftSpeed(parsed.drift?.speed);
 
     return {
       layers: mergedLayers,
@@ -51,9 +51,21 @@ export function loadPersistedState(): PersistedState {
         parsed.activePresetId !== undefined ? parsed.activePresetId : fallback.activePresetId,
       customPresets: Array.isArray(parsed.customPresets)
         ? parsed.customPresets
-            .filter((p): p is CoastalPreset => Boolean(p && typeof p.id === 'string' && typeof p.name === 'string'))
+            .filter(
+              (p): p is CoastalPreset =>
+                Boolean(p && typeof p === 'object' && typeof p.id === 'string' && typeof p.name === 'string'),
+            )
             .map((p) => ({
-              ...p,
+              id: p.id,
+              name: p.name,
+              description: typeof p.description === 'string' ? p.description : '',
+              isBuiltIn: false,
+              createdAt:
+                typeof p.createdAt === 'number' && Number.isFinite(p.createdAt) ? p.createdAt : 0,
+              drift:
+                p.drift && typeof p.drift === 'object'
+                  ? {enabled: Boolean(p.drift.enabled), speed: parseDriftSpeed(p.drift.speed)}
+                  : {...fallback.drift},
               layers: cloneMix(p.layers || {}),
             }))
         : [],

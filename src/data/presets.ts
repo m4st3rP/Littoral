@@ -311,11 +311,27 @@ export const BUILT_IN_PRESETS: CoastalPreset[] = [
   },
 ];
 
-export function cloneMix(mix: Partial<LayerMixMap>): LayerMixMap {
+function clampPct(value: unknown, fallback: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
+  return Math.max(0, Math.min(100, value));
+}
+
+function isLayerVariant(value: unknown): value is 'a' | 'b' | 'c' {
+  return value === 'a' || value === 'b' || value === 'c';
+}
+
+export function cloneMix(mix: Partial<LayerMixMap> | null | undefined): LayerMixMap {
   const base = BUILT_IN_PRESETS[0].layers;
+  const sourceMap = mix && typeof mix === 'object' ? mix : {};
   const pick = (id: SoundLayerId, fallback = base[id]) => {
-    const src = mix[id] ?? fallback;
-    return {...src, variant: src.variant ?? 'a'};
+    const raw = sourceMap[id];
+    const src = raw && typeof raw === 'object' ? raw : fallback;
+    return {
+      enabled: typeof src.enabled === 'boolean' ? src.enabled : fallback.enabled,
+      level: clampPct(src.level, fallback.level),
+      intensity: clampPct(src.intensity, fallback.intensity),
+      variant: isLayerVariant(src.variant) ? src.variant : fallback.variant,
+    };
   };
   return {
     waves: pick('waves'),

@@ -1,6 +1,7 @@
 import React, {useState} from 'react';
 import {Clock, Eye, Moon, Sun, Waves} from 'lucide-react';
 import {DriftSpeed, VisualSettings, WeatherDriftState} from '../types/soundscape';
+import {getAndroidBridge} from '../utils/androidBridge';
 
 interface SleepTimerPanelProps {
   timerRemainingSec: number | null;
@@ -48,7 +49,12 @@ export const SleepTimerPanel: React.FC<SleepTimerPanelProps> = ({
   wakeLockActive,
   onWakeLockToggle,
 }) => {
-  const [customMinutes, setCustomMinutes] = useState(25);
+  const [customMinutesText, setCustomMinutesText] = useState('25');
+  const parsedCustomMinutes = Math.max(
+    1,
+    Math.min(480, Math.round(Number(customMinutesText) || 25)),
+  );
+  const isNativeAndroid = Boolean(getAndroidBridge()?.isNativeAndroid?.());
   const progressPct =
     timerRemainingSec !== null && timerTotalSec > 0
       ? Math.max(0, Math.min(100, (timerRemainingSec / timerTotalSec) * 100))
@@ -145,25 +151,28 @@ export const SleepTimerPanel: React.FC<SleepTimerPanelProps> = ({
               <input
                 id="custom-timer-mins"
                 type="number"
+                inputMode="numeric"
                 min={1}
                 max={480}
-                value={customMinutes}
-                onChange={(e) =>
-                  setCustomMinutes(Math.max(1, Math.min(480, Number(e.target.value) || 1)))
-                }
+                value={customMinutesText}
+                onChange={(e) => setCustomMinutesText(e.target.value)}
+                onBlur={() => setCustomMinutesText(String(parsedCustomMinutes))}
                 className="min-h-[44px] w-20 rounded-xl border bg-black/20 px-3 text-center text-sm font-mono-data"
                 style={{borderColor: 'var(--border-subtle)'}}
               />
               <button
                 type="button"
-                onClick={() => onStartTimer(customMinutes)}
+                onClick={() => {
+                  setCustomMinutesText(String(parsedCustomMinutes));
+                  onStartTimer(parsedCustomMinutes);
+                }}
                 className="min-h-[44px] flex-1 rounded-xl text-sm font-semibold transition-transform active:scale-[0.98] whitespace-nowrap cursor-pointer"
                 style={{
                   backgroundColor: 'var(--accent)',
                   color: 'var(--accent-contrast)',
                 }}
               >
-                Start {customMinutes}m
+                Start {parsedCustomMinutes}m
               </button>
             </div>
           </div>
@@ -281,7 +290,9 @@ export const SleepTimerPanel: React.FC<SleepTimerPanelProps> = ({
                 ? wakeLockActive
                   ? 'Wake lock active while audio plays.'
                   : 'Prevents screen sleep during bedside listening.'
-                : 'Managed automatically by Android media session on this device.'}
+                : isNativeAndroid
+                  ? 'Managed automatically by Android media session on this device.'
+                  : 'Screen wake lock is not supported in this browser.'}
             </p>
           </div>
           <button

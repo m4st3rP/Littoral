@@ -1,8 +1,8 @@
-import {useCallback, useEffect, useState} from 'react';
+import {useCallback, useEffect, useRef, useState} from 'react';
 
 interface UseSleepTimerOptions {
   isPlaying: boolean;
-  onStartPlayback: () => Promise<void> | void;
+  onStartPlayback: () => Promise<boolean | void> | boolean | void;
   onPausePlayback: () => Promise<void>;
   onFadeMultiplierChange: (multiplier01: number) => void;
   onToast: (message: string) => void;
@@ -17,7 +17,7 @@ export function computeSleepFadeMultiplier(remainingSec: number, totalSec: numbe
 }
 
 /**
- * Drift-corrected Sleep Timer with smooth final 60-second exponential fade-out.
+ * Drift-corrected Sleep Timer with smooth final 60-second quadratic fade-out.
  * Coordinates cleanly with manual pause/resume: pausing freezes remaining time,
  * and resuming restores the exact fade multiplier for the remaining time.
  */
@@ -32,6 +32,7 @@ export function useSleepTimer({
   const [pausedRemainingSec, setPausedRemainingSec] = useState<number | null>(null);
   const [timerTotalSec, setTimerTotalSec] = useState<number>(0);
   const [timerRemainingSec, setTimerRemainingSec] = useState<number | null>(null);
+  const pendingStartRef = useRef(false);
 
   const isTimerActive = timerEndAt !== null || pausedRemainingSec !== null;
   const isFadingOut =
@@ -40,6 +41,7 @@ export function useSleepTimer({
   // Freeze/resume timer cleanly when playback toggles
   useEffect(() => {
     if (!isPlaying && timerEndAt !== null) {
+      if (pendingStartRef.current) return;
       const remaining = Math.max(1, Math.ceil((timerEndAt - Date.now()) / 1000));
       setTimerEndAt(null);
       setPausedRemainingSec(remaining);
@@ -57,7 +59,6 @@ export function useSleepTimer({
     if (timerEndAt === null || !isPlaying) {
       if (!isTimerActive) {
         setTimerRemainingSec(null);
-        onFadeMultiplierChange(1);
       }
       return;
     }
@@ -71,10 +72,12 @@ export function useSleepTimer({
         return;
       }
 
+      // Keep fade multiplier at floor (0.01) until pause completes so audio never blasts back to 1.0
+      onFadeMultiplierChange(0.01);
       setTimerEndAt(null);
       setPausedRemainingSec(null);
       setTimerRemainingSec(null);
-      void onPausePlayback().then(() => {
+      void onPausePlayback().finally(() => {
         onFadeMultiplierChange(1);
       });
       onToast('Sleep timer finished — soundscape paused');
@@ -102,7 +105,22 @@ export function useSleepTimer({
       setTimerEndAt(Date.now() + total * 1000);
       onFadeMultiplierChange(1);
       if (!isPlaying) {
-        void onStartPlayback();
+        pendingStartRef.current = true;
+        Promise.resolve(onStartPlayback())
+          .then((started) => {
+            pendingStartRef.current = false;
+            if (started === false) {
+              setTimerEndAt(null);
+              setPausedRemainingSec(null);
+              setTimerRemainingSec(null);
+            }
+          })
+          .catch(() => {
+            pendingStartRef.current = false;
+            setTimerEndAt(null);
+            setPausedRemainingSec(null);
+            setTimerRemainingSec(null);
+          });
       }
       onToast(`Sleep timer set for ${minutes} min`);
     },
@@ -127,6 +145,7 @@ export function useSleepTimer({
   );
 
   const cancelTimer = useCallback(() => {
+    pendingStartRef.current = false;
     setTimerEndAt(null);
     setPausedRemainingSec(null);
     setTimerRemainingSec(null);

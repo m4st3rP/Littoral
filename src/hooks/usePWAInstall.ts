@@ -43,7 +43,9 @@ function ensureInitialized() {
     (window.navigator as unknown as {standalone?: boolean}).standalone === true;
 
   const userAgent = window.navigator.userAgent.toLowerCase();
-  isIOS = /iphone|ipad|ipod/.test(userAgent);
+  isIOS =
+    /iphone|ipad|ipod/.test(userAgent) ||
+    (/macintosh/.test(userAgent) && window.navigator.maxTouchPoints > 1);
 
   cachedSnapshot = {
     isInstallable: Boolean(deferredPrompt),

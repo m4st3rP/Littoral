@@ -1,10 +1,23 @@
-import React, {useState} from 'react';
+import React, {useEffect, useRef, useState} from 'react';
 import {Download, Share, X} from 'lucide-react';
 import {usePWAInstall} from '../hooks/usePWAInstall';
 
 export const PWAInstallButton: React.FC = () => {
   const {isInstallable, isInstalled, isIOS, install} = usePWAInstall();
   const [showIOSGuide, setShowIOSGuide] = useState(false);
+  const closeButtonRef = useRef<HTMLButtonElement | null>(null);
+
+  useEffect(() => {
+    if (!showIOSGuide) return;
+    closeButtonRef.current?.focus();
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setShowIOSGuide(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [showIOSGuide]);
 
   if (isInstalled) {
     return null;
@@ -50,6 +63,11 @@ export const PWAInstallButton: React.FC = () => {
             role="dialog"
             aria-modal="true"
             aria-labelledby="ios-install-title"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) {
+                setShowIOSGuide(false);
+              }
+            }}
           >
             <div className="surface-elevated w-full max-w-sm rounded-2xl p-6 shadow-2xl">
               <div className="flex items-center justify-between gap-4">
@@ -57,6 +75,7 @@ export const PWAInstallButton: React.FC = () => {
                   Install on iPhone or iPad
                 </h3>
                 <button
+                  ref={closeButtonRef}
                   type="button"
                   onClick={() => setShowIOSGuide(false)}
                   aria-label="Close install instructions"

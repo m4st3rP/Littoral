@@ -1,4 +1,4 @@
-import {useEffect, useRef, useState} from 'react';
+import {useCallback, useEffect, useRef, useState} from 'react';
 import {getAndroidBridge, NativeMediaAction} from '../utils/androidBridge';
 
 interface MediaSessionOptions {
@@ -9,6 +9,7 @@ interface MediaSessionOptions {
   onPause: () => void;
   onNextPreset: () => void;
   onPreviousPreset: () => void;
+  onDuck?: (ducked: boolean) => void;
   wakeLockEnabled: boolean;
 }
 
@@ -64,6 +65,7 @@ export function useMediaSessionAndWakeLock({
   onPause,
   onNextPreset,
   onPreviousPreset,
+  onDuck,
   wakeLockEnabled,
 }: MediaSessionOptions) {
   const wakeLockRef = useRef<WakeLockSentinelLike | null>(null);
@@ -74,10 +76,25 @@ export function useMediaSessionAndWakeLock({
   const hasPlayedRef = useRef(false);
   const silentAudioRef = useRef<HTMLAudioElement | null>(null);
   const lastNativeStateRef = useRef<string | null>(null);
+  const lastWebMetadataRef = useRef<string | null>(null);
 
   // Keep latest callbacks in refs so native/MediaSession listeners never go stale or miss events
-  const handlersRef = useRef({onPlay, onPause, onNextPreset, onPreviousPreset});
-  handlersRef.current = {onPlay, onPause, onNextPreset, onPreviousPreset};
+  const handlersRef = useRef({onPlay, onPause, onNextPreset, onPreviousPreset, onDuck});
+  handlersRef.current = {onPlay, onPause, onNextPreset, onPreviousPreset, onDuck};
+
+  /** Call synchronously inside a Play button click so Safari/iOS activates the silent MediaSession anchor. */
+  const primeSilentAudio = useCallback(() => {
+    if (getAndroidBridge() || typeof Audio === 'undefined') return;
+    if (!silentAudioRef.current) {
+      const audio = new Audio(createSilentLoopDataUri());
+      audio.loop = true;
+      audio.volume = 0.01;
+      silentAudioRef.current = audio;
+    }
+    if (silentAudioRef.current.paused) {
+      silentAudioRef.current.play().catch(() => undefined);
+    }
+  }, []);
 
   // 1. Native Android APK MediaSession & Foreground Service bridge
   useEffect(() => {
@@ -97,6 +114,10 @@ export function useMediaSessionAndWakeLock({
         handlersRef.current.onNextPreset();
       } else if (action === 'previous') {
         handlersRef.current.onPreviousPreset();
+      } else if (action === 'duck') {
+        handlersRef.current.onDuck?.(true);
+      } else if (action === 'unduck') {
+        handlersRef.current.onDuck?.(false);
       }
     };
 
@@ -192,25 +213,28 @@ export function useMediaSessionAndWakeLock({
     };
   }, []);
 
-  // Lightweight metadata + playbackState updates
+  // Lightweight metadata + playbackState updates (deduplicate MediaMetadata allocation)
   useEffect(() => {
     if (getAndroidBridge()) return;
     if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
 
-    const baseUrl = import.meta.env.BASE_URL || '/';
-    const icon192 = `${baseUrl}pwa-192x192.png`;
-    const icon512 = `${baseUrl}pwa-512x512.png`;
-
+    const metaKey = `${presetName}|${weatherLabel}`;
     try {
-      navigator.mediaSession.metadata = new MediaMetadata({
-        title: presetName,
-        artist: 'Littoral Coastal Soundscape',
-        album: weatherLabel,
-        artwork: [
-          {src: icon192, sizes: '192x192', type: 'image/png'},
-          {src: icon512, sizes: '512x512', type: 'image/png'},
-        ],
-      });
+      if (lastWebMetadataRef.current !== metaKey) {
+        lastWebMetadataRef.current = metaKey;
+        const baseUrl = import.meta.env.BASE_URL || '/';
+        const icon192 = `${baseUrl}pwa-192x192.png`;
+        const icon512 = `${baseUrl}pwa-512x512.png`;
+        navigator.mediaSession.metadata = new MediaMetadata({
+          title: presetName,
+          artist: 'Littoral Coastal Soundscape',
+          album: weatherLabel,
+          artwork: [
+            {src: icon192, sizes: '192x192', type: 'image/png'},
+            {src: icon512, sizes: '512x512', type: 'image/png'},
+          ],
+        });
+      }
       navigator.mediaSession.playbackState = isPlaying ? 'playing' : 'paused';
     } catch {
       // Some embedded browsers restrict mediaSession metadata
@@ -288,5 +312,6 @@ export function useMediaSessionAndWakeLock({
   return {
     wakeLockSupported,
     wakeLockActive,
+    primeSilentAudio,
   };
 }

@@ -145,11 +145,46 @@ describe('loadPersistedState recovery', () => {
         masterVolume: 250,
         drift: {enabled: true, speed: 'invalid-speed'},
         visuals: {nightMode: true},
+        layers: {
+          waves: {enabled: true, level: Number.NaN, intensity: 400, variant: 'z'},
+          rain: {enabled: true, level: -35, intensity: -10, variant: 'c'},
+        },
+        customPresets: [
+          null,
+          {id: 123, name: 'bad-id'},
+          {
+            id: 'custom-1',
+            name: 'Storm Cove',
+            isBuiltIn: true,
+            drift: {enabled: true, speed: 'bogus'},
+            layers: {
+              waves: {enabled: true, level: 999, intensity: -5, variant: 'invalid'},
+            },
+          },
+        ],
       }),
     );
     const clamped = loadPersistedState();
     expect(clamped.masterVolume).toBe(100);
     expect(clamped.drift.speed).toBe(BUILT_IN_PRESETS[0].drift.speed);
     expect(clamped.visuals.nightMode).toBe(true);
+
+    // Corrupt layer values are safely clamped and invalid variants reset to 'a'
+    expect(clamped.layers.waves.level).toBe(BUILT_IN_PRESETS[0].layers.waves.level);
+    expect(clamped.layers.waves.intensity).toBe(100);
+    expect(clamped.layers.waves.variant).toBe('a');
+    expect(clamped.layers.rain.level).toBe(0);
+    expect(clamped.layers.rain.intensity).toBe(0);
+    expect(clamped.layers.rain.variant).toBe('c');
+
+    // Malformed customPresets are filtered and surviving entries fully normalized
+    expect(clamped.customPresets).toHaveLength(1);
+    const saved = clamped.customPresets[0];
+    expect(saved.id).toBe('custom-1');
+    expect(saved.isBuiltIn).toBe(false);
+    expect(saved.description).toBe('');
+    expect(saved.createdAt).toBe(0);
+    expect(saved.drift).toEqual({enabled: true, speed: BUILT_IN_PRESETS[0].drift.speed});
+    expect(saved.layers.waves).toEqual({enabled: true, level: 100, intensity: 0, variant: 'a'});
   });
 });

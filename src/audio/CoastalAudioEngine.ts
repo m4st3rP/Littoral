@@ -15,11 +15,6 @@ import {
 import liquidWorkletUrl from './worklets/liquid.worklet.ts?worker&url';
 import coastalActorsWorkletUrl from './worklets/coastalActors.worklet.ts?worker&url';
 
-interface ScheduledActorMessage {
-  at: number;
-  msg: Record<string, unknown>;
-}
-
 /**
  * Real-time procedural coastal soundscape synthesizer built purely on Web Audio API.
  * Features dual off-thread typed AudioWorklets:
@@ -33,6 +28,7 @@ export class CoastalAudioEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
   private fadeGain: GainNode | null = null;
+  private duckGain: GainNode | null = null;
   private masterHpf: BiquadFilterNode | null = null;
   private compressor: DynamicsCompressorNode | null = null;
   private reverbNode: ConvolverNode | null = null;
@@ -108,11 +104,14 @@ export class CoastalAudioEngine {
   private mix: LayerMixMap;
   private masterVolume = 0.78;
   private fadeMultiplier = 1.0;
+  private duckMultiplier = 1.0;
   private isRunning = false;
   private isInitialized = false;
   private wantRunning = false;
   private generation = 0;
-  private startPromise: Promise<void> | null = null;
+  private startPromise: Promise<boolean> | null = null;
+  private lastTickAt = 0;
+  private steppedParamCache = new Map<string, number>();
 
   // Stochastic event timers
   private nextWaveAt = 0;
@@ -130,7 +129,6 @@ export class CoastalAudioEngine {
   private gullSilentUntil = 0;
   private foghornGroupStep = 0;
   private visualGustOu = 0.25;
-  private pendingActorMessages: ScheduledActorMessage[] = [];
 
   private activeWaves: WaveEventState[] = [];
   private simTimeOffset = Math.random() * 1000;
@@ -148,19 +146,24 @@ export class CoastalAudioEngine {
     this.lastWaveVariant = initialMix.waves.variant || 'a';
   }
 
-  private handleContextStateChange = (): void => {
-    if (this.isRunning && this.wantRunning && this.ctx && this.ctx.state === 'suspended') {
-      this.ctx.resume().catch(() => undefined);
-    }
-  };
-
   private handleDocumentVisibilityChange = (): void => {
-    if (this.isRunning && this.wantRunning && this.ctx && this.ctx.state === 'suspended') {
+    if (
+      typeof document !== 'undefined' &&
+      document.visibilityState === 'visible' &&
+      this.isRunning &&
+      this.wantRunning &&
+      this.ctx &&
+      this.ctx.state !== 'running'
+    ) {
       this.ctx.resume().catch(() => undefined);
     }
   };
 
-  public start(): Promise<void> {
+  public getIsRunning(): boolean {
+    return this.isRunning;
+  }
+
+  public start(): Promise<boolean> {
     this.wantRunning = true;
     if (this.startPromise) {
       return this.startPromise;
@@ -172,13 +175,12 @@ export class CoastalAudioEngine {
     return this.startPromise;
   }
 
-  private async performStart(gen: number): Promise<void> {
+  private async performStart(gen: number): Promise<boolean> {
     if (!this.ctx) {
       const AudioCtx =
         window.AudioContext ||
         (window as unknown as {webkitAudioContext: typeof AudioContext}).webkitAudioContext;
       this.ctx = new AudioCtx({latencyHint: 'playback'});
-      this.ctx.addEventListener('statechange', this.handleContextStateChange);
       if (typeof document !== 'undefined') {
         document.addEventListener('visibilitychange', this.handleDocumentVisibilityChange);
       }
@@ -189,13 +191,16 @@ export class CoastalAudioEngine {
     }
 
     if (!this.wantRunning || gen !== this.generation || !this.ctx) {
-      return;
+      if (this.ctx && this.ctx.state === 'running') {
+        await this.ctx.suspend().catch(() => undefined);
+      }
+      return false;
     }
 
     if (!this.isInitialized) {
       this.buffers = buildAudioBuffers(this.ctx);
       await Promise.all([this.initLiquidWorklet(gen), this.initActorsWorklet(gen)]);
-      if (gen !== this.generation || !this.ctx) return;
+      if (gen !== this.generation || !this.ctx) return false;
       this.buildGraph();
       this.isInitialized = true;
     }
@@ -204,11 +209,12 @@ export class CoastalAudioEngine {
       if (this.ctx && this.ctx.state === 'running') {
         await this.ctx.suspend().catch(() => undefined);
       }
-      return;
+      return false;
     }
 
     const now = this.ctx.currentTime;
     this.isRunning = true;
+    this.lastTickAt = now;
 
     this.activeWaves = [];
     this.nextWaveAt = now + 0.1;
@@ -219,7 +225,6 @@ export class CoastalAudioEngine {
     this.nextFoghornAt = now + 6.5 + Math.random() * 8;
     this.nextBellAt = now + 2.5 + Math.random() * 4.5;
     this.foghornGroupStep = 0;
-    this.pendingActorMessages = [];
 
     this.applyAllParameters(0.32);
 
@@ -232,6 +237,7 @@ export class CoastalAudioEngine {
     if (this.tickIntervalId === null) {
       this.tickIntervalId = window.setInterval(() => this.schedulerTick(), 50);
     }
+    return true;
   }
 
   public async pause(): Promise<void> {
@@ -241,7 +247,14 @@ export class CoastalAudioEngine {
     }
     if (!this.ctx || !this.isRunning) return;
     this.isRunning = false;
-    this.pendingActorMessages = [];
+    this.lastTickAt = 0;
+    if (this.actorsWorklet) {
+      try {
+        this.actorsWorklet.port.postMessage({type: 'clearQueue'});
+      } catch {
+        // Ignore closed port
+      }
+    }
 
     if (this.tickIntervalId !== null) {
       window.clearInterval(this.tickIntervalId);
@@ -277,6 +290,8 @@ export class CoastalAudioEngine {
     this.masterVolume = Math.max(0, Math.min(1, volume01));
     if (this.ctx && this.masterGain && this.isRunning) {
       const now = this.ctx.currentTime;
+      this.masterGain.gain.cancelScheduledValues(now);
+      this.masterGain.gain.setValueAtTime(this.masterGain.gain.value, now);
       this.masterGain.gain.setTargetAtTime(this.masterVolume, now, 0.08);
     }
   }
@@ -286,6 +301,15 @@ export class CoastalAudioEngine {
     if (this.ctx && this.fadeGain) {
       const now = this.ctx.currentTime;
       this.fadeGain.gain.setTargetAtTime(this.fadeMultiplier, now, 0.12);
+    }
+  }
+
+  /** Ducks or restores output cleanly during transient OS audio focus loss (e.g., navigation voice). */
+  public setAudioFocusDuck(multiplier01: number): void {
+    this.duckMultiplier = Math.max(0.1, Math.min(1, multiplier01));
+    if (this.ctx && this.duckGain) {
+      const now = this.ctx.currentTime;
+      this.duckGain.gain.setTargetAtTime(this.duckMultiplier, now, 0.08);
     }
   }
 
@@ -332,8 +356,12 @@ export class CoastalAudioEngine {
       this.tickIntervalId = null;
     }
     this.isRunning = false;
+    this.lastTickAt = 0;
+    this.thunderDuckUntil = 0;
+    this.foghornActiveUntil = 0;
+    this.gullSilentUntil = 0;
     this.activeWaves = [];
-    this.pendingActorMessages = [];
+    this.steppedParamCache.clear();
     if (typeof document !== 'undefined') {
       document.removeEventListener('visibilitychange', this.handleDocumentVisibilityChange);
     }
@@ -356,6 +384,7 @@ export class CoastalAudioEngine {
     }
     if (this.actorsWorklet) {
       try {
+        this.actorsWorklet.port.postMessage({type: 'clearQueue'});
         this.actorsWorklet.disconnect();
       } catch {
         // Ignore disconnected worklet
@@ -363,10 +392,10 @@ export class CoastalAudioEngine {
       this.actorsWorklet = null;
     }
     if (this.ctx) {
-      this.ctx.removeEventListener('statechange', this.handleContextStateChange);
       this.ctx.close().catch(() => undefined);
       this.ctx = null;
     }
+    this.duckGain = null;
     this.buffers = null;
     this.isInitialized = false;
   }
@@ -378,8 +407,8 @@ export class CoastalAudioEngine {
       if (gen !== this.generation || !this.ctx) return;
       this.liquidWorklet = new AudioWorkletNode(this.ctx, 'littoral-liquid-processor', {
         numberOfInputs: 0,
-        numberOfOutputs: 5,
-        outputChannelCount: [2, 2, 2, 2, 2],
+        numberOfOutputs: 6,
+        outputChannelCount: [2, 2, 2, 2, 2, 2],
       });
     } catch {
       this.liquidWorklet = null;
@@ -409,6 +438,18 @@ export class CoastalAudioEngine {
     }
   }
 
+  /** Deduplicates discrete AudioParam writes on the liquid worklet to avoid redundant event queue churn. */
+  private setLiquidParamStepped(name: string, value: number, now: number): void {
+    if (!this.liquidWorklet) return;
+    const cacheKey = `L:${name}`;
+    if (this.steppedParamCache.get(cacheKey) === value) return;
+    const param = this.liquidWorklet.parameters.get(name);
+    if (param) {
+      param.setValueAtTime(value, now);
+      this.steppedParamCache.set(cacheKey, value);
+    }
+  }
+
   private setActorsParam(name: string, value: number, now: number, tau = 0.16): void {
     if (!this.actorsWorklet) return;
     const param = this.actorsWorklet.parameters.get(name);
@@ -417,22 +458,22 @@ export class CoastalAudioEngine {
     }
   }
 
-  /** Sets discrete/stepped AudioWorklet params cleanly without intermediate interpolation sweeps. */
+  /** Sets discrete/stepped AudioWorklet params cleanly and deduplicates unchanged values. */
   private setActorsParamStepped(name: string, value: number, now: number): void {
     if (!this.actorsWorklet) return;
+    const cacheKey = `A:${name}`;
+    if (this.steppedParamCache.get(cacheKey) === value) return;
     const param = this.actorsWorklet.parameters.get(name);
     if (param) {
       param.setValueAtTime(value, now);
+      this.steppedParamCache.set(cacheKey, value);
     }
   }
 
   private queueActorMessage(at: number, msg: Record<string, unknown>): void {
     if (!this.actorsWorklet) return;
-    if (this.ctx && at <= this.ctx.currentTime + 0.055) {
-      this.actorsWorklet.port.postMessage(msg);
-      return;
-    }
-    this.pendingActorMessages.push({at, msg});
+    const delaySec = this.ctx ? Math.max(0, at - this.ctx.currentTime) : 0;
+    this.actorsWorklet.port.postMessage({...msg, delaySec});
   }
 
   private createLoopingSource(buffer: AudioBuffer, playbackRate = 1.0): AudioBufferSourceNode {
@@ -462,6 +503,9 @@ export class CoastalAudioEngine {
     this.compressor.attack.value = 0.02;
     this.compressor.release.value = 0.18;
 
+    this.duckGain = ctx.createGain();
+    this.duckGain.gain.value = this.duckMultiplier;
+
     this.fadeGain = ctx.createGain();
     this.fadeGain.gain.value = this.fadeMultiplier;
 
@@ -469,7 +513,8 @@ export class CoastalAudioEngine {
     this.masterGain.gain.value = 0.0001;
 
     this.masterHpf.connect(this.compressor);
-    this.compressor.connect(this.fadeGain);
+    this.compressor.connect(this.duckGain);
+    this.duckGain.connect(this.fadeGain);
     this.fadeGain.connect(this.masterGain);
     this.masterGain.connect(ctx.destination);
 
@@ -552,20 +597,15 @@ export class CoastalAudioEngine {
     bedFilter.connect(baseBedGain);
     baseBedGain.connect(subDuckGain);
 
-    // Layer 2: Far-Field Rolling Swells with ISO 9613-1 100m air absorption
+    // Layer 2: Far-Field Rolling Swells
     const swellSrc = this.createLoopingSource(buffers.brownA, 0.98);
-    const isoLp1 = ctx.createBiquadFilter();
-    isoLp1.type = 'lowpass';
-    isoLp1.frequency.value = 5150;
-    isoLp1.Q.value = 0.5;
     const swellFilter = ctx.createBiquadFilter();
     swellFilter.type = 'lowpass';
     swellFilter.frequency.value = 260;
     swellFilter.Q.value = 0.55;
     const swellGain = ctx.createGain();
     swellGain.gain.value = 0.08;
-    swellSrc.connect(isoLp1);
-    isoLp1.connect(swellFilter);
+    swellSrc.connect(swellFilter);
     swellFilter.connect(swellGain);
     swellGain.connect(subDuckGain);
 
@@ -717,6 +757,9 @@ export class CoastalAudioEngine {
     // Farnell Wood Modal Resonator Bank (Variant C: Wood Deck)
     const woodInput = ctx.createGain();
     woodInput.gain.value = 1.0;
+    if (this.liquidWorklet) {
+      this.liquidWorklet.connect(woodInput, 5);
+    }
     const woodOutGain = ctx.createGain();
     woodOutGain.gain.value = 0;
     const woodModes = [
@@ -926,6 +969,7 @@ export class CoastalAudioEngine {
       const wi = w.intensity / 100;
       const v = w.variant || 'a';
       this.wavesNodes.outGain.gain.setTargetAtTime(toGain(w.enabled, w.level, 0.94), now, tau);
+      this.setLiquidParamStepped('foamEnabled', w.enabled && w.level > 0 ? 1 : 0, now);
 
       if (v === 'c') {
         this.wavesNodes.crestFilter.type = 'lowpass';
@@ -956,7 +1000,10 @@ export class CoastalAudioEngine {
       const r = this.mix.rain;
       const ri = r.intensity / 100;
       const v = r.variant || 'a';
+      const rVarIdx = v === 'b' ? 1 : v === 'c' ? 2 : 0;
       this.rainNodes.outGain.gain.setTargetAtTime(toGain(r.enabled, r.level, 0.72), now, tau);
+      this.setLiquidParamStepped('rainEnabled', r.enabled && r.level > 0 ? 1 : 0, now);
+      this.setLiquidParamStepped('rainVariant', rVarIdx, now);
 
       if (v === 'b') {
         this.rainNodes.sheetHp.frequency.setTargetAtTime(2400 - ri * 1200, now, tau);
@@ -984,7 +1031,9 @@ export class CoastalAudioEngine {
       const p = this.mix.puddles;
       const pi = p.intensity / 100;
       const v = p.variant || 'a';
+      const pVarIdx = v === 'b' ? 1 : v === 'c' ? 2 : 0;
       this.puddlesNodes.outGain.gain.setTargetAtTime(toGain(p.enabled, p.level, 0.78), now, tau);
+      this.setLiquidParamStepped('puddleVariant', pVarIdx, now);
 
       if (v === 'b') {
         this.puddlesNodes.bubbleHp.frequency.setTargetAtTime(240, now, tau);
@@ -1090,10 +1139,13 @@ export class CoastalAudioEngine {
   private schedulerTick(): void {
     if (!this.ctx || !this.isRunning || !this.buffers) return;
     const now = this.ctx.currentTime;
+    const rawDt = this.lastTickAt > 0 ? now - this.lastTickAt : 0.05;
+    const tickDt = Math.max(0.01, Math.min(1.0, rawDt));
+    this.lastTickAt = now;
     const t = now + this.simTimeOffset;
 
     if (this.telemetry.lightningFlash > 0.002) {
-      this.telemetry.lightningFlash *= 0.86;
+      this.telemetry.lightningFlash *= Math.exp(-tickDt * 3.0);
     } else {
       this.telemetry.lightningFlash = 0;
     }
@@ -1197,7 +1249,7 @@ export class CoastalAudioEngine {
         spawnPlungingWaveCrash(
           this.ctx,
           this.buffers,
-          this.wavesNodes.outGain,
+          this.wavesNodes.subDuckGain,
           now,
           w,
           wi,
@@ -1270,6 +1322,7 @@ export class CoastalAudioEngine {
       const waveBubDrive = Math.min(1, crestWallEnergy * 0.65 + backwashEnergy * 0.55);
       const waveBubRate = waveVar === 'c' ? 3 : 5 + waveBubDrive * (14 + wi * 36);
       const waveBubGain = waveVar === 'c' ? 0.05 : 0.12 + waveBubDrive * (0.28 + wi * 0.3);
+      this.setLiquidParamStepped('foamEnabled', wavesCfg.level > 0 ? 1 : 0, now);
       this.setWorkletParam('foamDensity', foamPps, now, 0.2);
       this.setWorkletParam('waveBubbleRate', waveBubRate, now, 0.16);
       this.setWorkletParam('waveBubbleGain', waveBubGain, now, 0.16);
@@ -1278,22 +1331,9 @@ export class CoastalAudioEngine {
       const subDuckTau = now < this.thunderDuckUntil ? 0.025 : 0.52;
       this.wavesNodes.subDuckGain.gain.setTargetAtTime(subDuckTarget, now, subDuckTau);
     } else {
+      this.setLiquidParamStepped('foamEnabled', 0, now);
       this.setWorkletParam('waveBubbleRate', 0, now, 0.12);
       this.setWorkletParam('waveBubbleGain', 0, now, 0.12);
-    }
-
-    // Flush queued sample-timed messages for the actors AudioWorklet
-    if (this.actorsWorklet && this.pendingActorMessages.length > 0) {
-      const remaining: ScheduledActorMessage[] = [];
-      for (let i = 0; i < this.pendingActorMessages.length; i++) {
-        const item = this.pendingActorMessages[i];
-        if (item.at <= now + 0.055) {
-          this.actorsWorklet.port.postMessage(item.msg);
-        } else {
-          remaining.push(item);
-        }
-      }
-      this.pendingActorMessages = remaining;
     }
 
     // 2. Coastal Wind
@@ -1303,9 +1343,12 @@ export class CoastalAudioEngine {
     const windVar: LayerVariant = windCfg.variant || 'a';
     const windVarIdx = windVar === 'b' ? 1 : windVar === 'c' ? 2 : 0;
 
+    const dtScale = tickDt / 0.05;
     const ouTarget = 0.25 + windI * 0.55;
     const ouNoise = (Math.random() + Math.random() - 1.0) * (0.045 + windI * 0.09);
-    this.visualGustOu += 0.045 * (ouTarget - this.visualGustOu) + ouNoise;
+    this.visualGustOu +=
+      Math.min(0.6, 0.045 * dtScale) * (ouTarget - this.visualGustOu) +
+      ouNoise * Math.sqrt(dtScale);
     this.visualGustOu = Math.max(0.02, Math.min(1.0, this.visualGustOu));
     const gustShaped = this.visualGustOu;
     this.telemetry.gustEnergy = gustShaped * (0.12 + windI * 0.88);
@@ -1372,6 +1415,7 @@ export class CoastalAudioEngine {
     const rainCfg = this.mix.rain;
     const rainI = rainCfg.intensity / 100;
     const rainVar: LayerVariant = rainCfg.variant || 'a';
+    const rainVarIdx = rainVar === 'b' ? 1 : rainVar === 'c' ? 2 : 0;
     const windSuppress = windCfg.enabled ? (windCfg.level / 100) * windI : 0;
 
     if (this.rainNodes && rainCfg.enabled && rainCfg.level > 0) {
@@ -1387,32 +1431,45 @@ export class CoastalAudioEngine {
       const boilScale = rainVar === 'b' ? 1.12 : rainVar === 'c' ? 0.65 : 1.0;
       const boilLevel = (0.16 + Math.pow(rainI, 0.95) * 0.46) * squallMod * boilScale;
       this.rainNodes.boilingGain.gain.setTargetAtTime(boilLevel, now, 0.18);
-      this.setWorkletParam('rainSparseRate', 130 + Math.pow(rainI, 1.15) * 640, now, 0.18);
-      this.setWorkletParam('rainGrit', 0.52 + rainI * 0.12, now, 0.2);
 
       const targetRate =
         rainVar === 'b' ? 7 + rainI * 18 : rainVar === 'c' ? 9 + rainI * 24 : 6 + rainI * 16;
-      const expectedInTick = targetRate * 0.05;
-      const wholeDrops = Math.floor(expectedInTick);
-      const fracDrop = Math.random() < expectedInTick - wholeDrops ? 1 : 0;
-      const count = Math.min(2, wholeDrops + fracDrop);
-      for (let d = 0; d < count; d++) {
-        spawnRainSurfaceImpact(
-          this.ctx,
-          this.buffers,
-          this.rainNodes.outGain,
-          this.rainNodes.woodInput,
-          now + Math.random() * 0.046,
-          rainI,
-          rainVar,
-        );
+
+      this.setLiquidParamStepped('rainEnabled', 1, now);
+      this.setLiquidParamStepped('rainVariant', rainVarIdx, now);
+      this.setWorkletParam('rainSparseRate', 130 + Math.pow(rainI, 1.15) * 640, now, 0.18);
+      this.setWorkletParam('rainGrit', 0.52 + rainI * 0.12, now, 0.2);
+      this.setWorkletParam('rainDropRate', targetRate, now, 0.16);
+      this.setWorkletParam('rainDropIntensity', rainI, now, 0.18);
+
+      // Main-thread fallback only when AudioWorklet is unavailable
+      if (!this.liquidWorklet) {
+        const expectedInTick = targetRate * tickDt;
+        const wholeDrops = Math.floor(expectedInTick);
+        const fracDrop = Math.random() < expectedInTick - wholeDrops ? 1 : 0;
+        const count = Math.min(3, wholeDrops + fracDrop);
+        for (let d = 0; d < count; d++) {
+          spawnRainSurfaceImpact(
+            this.ctx,
+            this.buffers,
+            this.rainNodes.outGain,
+            this.rainNodes.woodInput,
+            now + Math.random() * Math.min(0.046, tickDt),
+            rainI,
+            rainVar,
+          );
+        }
       }
+    } else {
+      this.setLiquidParamStepped('rainEnabled', 0, now);
+      this.setWorkletParam('rainDropRate', 0, now, 0.12);
     }
 
     // 3b. Rain Puddles
     const puddlesCfg = this.mix.puddles;
     const puddlesI = puddlesCfg.intensity / 100;
     const puddlesVar: LayerVariant = puddlesCfg.variant || 'a';
+    const puddlesVarIdx = puddlesVar === 'b' ? 1 : puddlesVar === 'c' ? 2 : 0;
 
     if (this.puddlesNodes && puddlesCfg.enabled && puddlesCfg.level > 0) {
       const bubRate =
@@ -1433,35 +1490,42 @@ export class CoastalAudioEngine {
           : puddlesVar === 'c'
             ? Math.min(1, 0.28 + puddlesI * 0.56)
             : puddlesI;
-
-      this.setWorkletParam('rainBubbleRate', bubRate, now, 0.16);
-      this.setWorkletParam('rainBubbleGain', bubGain, now, 0.16);
-      this.setWorkletParam('rainIntensity', sizeProfile, now, 0.2);
-      this.setWorkletParam('windSuppress', windSuppress, now, 0.25);
-
       const dropRate =
         puddlesVar === 'b'
           ? 5 + puddlesI * 13
           : puddlesVar === 'c'
             ? 3.5 + puddlesI * 11
             : 7 + puddlesI * 18;
-      const expectedDrops = dropRate * 0.05;
-      const wholeDrops = Math.floor(expectedDrops);
-      const fracDrop = Math.random() < expectedDrops - wholeDrops ? 1 : 0;
-      const count = Math.min(2, wholeDrops + fracDrop);
-      for (let d = 0; d < count; d++) {
-        spawnPuddleDrop(
-          this.ctx,
-          this.buffers,
-          this.puddlesNodes.outGain,
-          now + Math.random() * 0.046,
-          puddlesI,
-          puddlesVar,
-        );
+
+      this.setLiquidParamStepped('puddleVariant', puddlesVarIdx, now);
+      this.setWorkletParam('rainBubbleRate', bubRate, now, 0.16);
+      this.setWorkletParam('rainBubbleGain', bubGain, now, 0.16);
+      this.setWorkletParam('rainIntensity', sizeProfile, now, 0.2);
+      this.setWorkletParam('windSuppress', windSuppress, now, 0.25);
+      this.setWorkletParam('puddleDropRate', dropRate, now, 0.16);
+      this.setWorkletParam('puddleIntensity', puddlesI, now, 0.18);
+
+      // Main-thread fallback only when AudioWorklet is unavailable
+      if (!this.liquidWorklet) {
+        const expectedDrops = dropRate * tickDt;
+        const wholeDrops = Math.floor(expectedDrops);
+        const fracDrop = Math.random() < expectedDrops - wholeDrops ? 1 : 0;
+        const count = Math.min(3, wholeDrops + fracDrop);
+        for (let d = 0; d < count; d++) {
+          spawnPuddleDrop(
+            this.ctx,
+            this.buffers,
+            this.puddlesNodes.outGain,
+            now + Math.random() * Math.min(0.046, tickDt),
+            puddlesI,
+            puddlesVar,
+          );
+        }
       }
     } else {
       this.setWorkletParam('rainBubbleRate', 0, now, 0.12);
       this.setWorkletParam('rainBubbleGain', 0, now, 0.12);
+      this.setWorkletParam('puddleDropRate', 0, now, 0.12);
     }
 
     // 4. 4-Phase Hydraulic Swash-Locked Shoreline Gravel

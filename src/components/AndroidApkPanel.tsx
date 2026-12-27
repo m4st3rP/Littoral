@@ -33,7 +33,7 @@ export const AndroidApkPanel: React.FC = () => {
 bubblewrap init --manifest="${currentOrigin}${normalizedBase}manifest.webmanifest"
 bubblewrap build`;
 
-  const capacitorCommand = `npm install @capacitor/core @capacitor/cli @capacitor/android
+  const capacitorCommand = `npm install @capacitor/core @capacitor/cli @capacitor/android @capacitor/splash-screen @capacitor/status-bar
 npm run build
 npx cap add android
 npx cap sync android

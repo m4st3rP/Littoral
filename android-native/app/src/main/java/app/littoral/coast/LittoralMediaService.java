@@ -61,17 +61,31 @@ public class LittoralMediaService extends Service {
     private boolean isForeground = false;
     private boolean noisyReceiverRegistered = false;
     private boolean pausedByTransientFocus = false;
+    private boolean duckedByTransientFocus = false;
 
     private final AudioManager.OnAudioFocusChangeListener focusChangeListener = focusChange -> {
         if (focusChange == AudioManager.AUDIOFOCUS_LOSS) {
             pausedByTransientFocus = false;
+            if (duckedByTransientFocus) {
+                duckedByTransientFocus = false;
+                LittoralMediaState.dispatchAction("unduck");
+            }
             LittoralMediaState.dispatchAction("pause");
         } else if (focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
             if (LittoralMediaState.isPlaying()) {
                 pausedByTransientFocus = true;
                 LittoralMediaState.dispatchAction("pause");
             }
+        } else if (focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK) {
+            if (LittoralMediaState.isPlaying()) {
+                duckedByTransientFocus = true;
+                LittoralMediaState.dispatchAction("duck");
+            }
         } else if (focusChange == AudioManager.AUDIOFOCUS_GAIN) {
+            if (duckedByTransientFocus) {
+                duckedByTransientFocus = false;
+                LittoralMediaState.dispatchAction("unduck");
+            }
             if (pausedByTransientFocus) {
                 pausedByTransientFocus = false;
                 LittoralMediaState.dispatchAction("play");
@@ -140,24 +154,6 @@ public class LittoralMediaService extends Service {
 
         String action = intent.getAction();
         switch (action) {
-            case ACTION_CTRL_PLAY_PAUSE:
-                LittoralMediaState.dispatchAction(LittoralMediaState.isPlaying() ? "pause" : "play");
-                return START_NOT_STICKY;
-
-            case ACTION_CTRL_NEXT:
-                LittoralMediaState.dispatchAction("next");
-                return START_NOT_STICKY;
-
-            case ACTION_CTRL_PREV:
-                LittoralMediaState.dispatchAction("previous");
-                return START_NOT_STICKY;
-
-            case ACTION_CTRL_DISMISS:
-                if (!LittoralMediaState.isPlaying()) {
-                    stopServiceCleanly();
-                }
-                return START_NOT_STICKY;
-
             case ACTION_STOP:
                 stopServiceCleanly();
                 return START_NOT_STICKY;
@@ -180,11 +176,19 @@ public class LittoralMediaService extends Service {
 
                 if (playing) {
                     pausedByTransientFocus = false;
-                    requestAudioFocus();
-                    acquireWakeLock();
                     promoteToForeground(buildNotification(true));
+                    if (requestAudioFocus()) {
+                        acquireWakeLock();
+                    } else {
+                        pausedByTransientFocus = true;
+                        LittoralMediaState.dispatchAction("pause");
+                    }
                 } else {
                     releaseWakeLock();
+                    if (duckedByTransientFocus) {
+                        duckedByTransientFocus = false;
+                        LittoralMediaState.dispatchAction("unduck");
+                    }
                     if (!pausedByTransientFocus) {
                         abandonAudioFocus();
                     }
@@ -340,8 +344,9 @@ public class LittoralMediaService extends Service {
         }
     }
 
-    private void requestAudioFocus() {
-        if (audioManager == null) return;
+    private boolean requestAudioFocus() {
+        if (audioManager == null) return true;
+        int result;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             if (audioFocusRequest == null) {
                 AudioAttributes attrs = new AudioAttributes.Builder()
@@ -354,15 +359,16 @@ public class LittoralMediaService extends Service {
                         .setWillPauseWhenDucked(false)
                         .build();
             }
-            audioManager.requestAudioFocus(audioFocusRequest);
+            result = audioManager.requestAudioFocus(audioFocusRequest);
         } else {
             //noinspection deprecation
-            audioManager.requestAudioFocus(
+            result = audioManager.requestAudioFocus(
                     focusChangeListener,
                     AudioManager.STREAM_MUSIC,
                     AudioManager.AUDIOFOCUS_GAIN
             );
         }
+        return result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED;
     }
 
     private void abandonAudioFocus() {

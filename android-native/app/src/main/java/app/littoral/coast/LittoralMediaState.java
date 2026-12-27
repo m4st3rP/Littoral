@@ -40,8 +40,14 @@ public final class LittoralMediaState {
         subtitle = (value != null && !value.trim().isEmpty()) ? value.trim() : "Coastal Soundscape";
     }
 
-    public static void setActionListener(ActionListener listener) {
+    public static synchronized void setActionListener(ActionListener listener) {
         actionListener = listener;
+    }
+
+    public static synchronized void clearActionListener(ActionListener expected) {
+        if (actionListener == expected) {
+            actionListener = null;
+        }
     }
 
     public static void dispatchAction(String action) {

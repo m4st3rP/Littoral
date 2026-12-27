@@ -1,4 +1,4 @@
-export type NativeMediaAction = 'play' | 'pause' | 'next' | 'previous' | 'stop';
+export type NativeMediaAction = 'play' | 'pause' | 'next' | 'previous' | 'stop' | 'duck' | 'unduck';
 
 export interface LittoralAndroidBridge {
   isNativeAndroid: () => boolean;

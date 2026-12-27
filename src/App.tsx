@@ -38,6 +38,7 @@ import {usePWAInstall} from './hooks/usePWAInstall';
 import {useSleepTimer} from './hooks/useSleepTimer';
 import {useWeatherDrift} from './hooks/useWeatherDrift';
 import {CoastalPreset, LayerVariant, MobileTab, SoundLayerId} from './types/soundscape';
+import {getAndroidBridge} from './utils/androidBridge';
 
 function formatShortClock(seconds: number): string {
   const m = Math.floor(seconds / 60);
@@ -72,12 +73,14 @@ export default function App() {
   const [toast, setToast] = useState<string | null>(null);
 
   const isDesktop = useIsDesktop();
+  const isNativeAndroid = useMemo(
+    () => Boolean(getAndroidBridge()?.isNativeAndroid?.()),
+    [],
+  );
 
   // Persistent procedural Web Audio engine instance (StrictMode-safe via generation counter)
-  const engineRef = useRef<CoastalAudioEngine | null>(null);
-  if (!engineRef.current) {
-    engineRef.current = new CoastalAudioEngine(initial.layers);
-  }
+  const [engine] = useState(() => new CoastalAudioEngine(initial.layers));
+  const nextMixTauRef = useRef<number>(0.25);
 
   const layersRef = useRef(layers);
   layersRef.current = layers;
@@ -107,9 +110,9 @@ export default function App() {
         window.clearTimeout(auditionTimeoutRef.current);
         auditionTimeoutRef.current = null;
       }
-      engineRef.current?.dispose();
+      engine.dispose();
     };
-  }, []);
+  }, [engine]);
 
   const effectiveLayers = useWeatherDrift(layers, drift, isPlaying);
 
@@ -120,6 +123,7 @@ export default function App() {
     [effectiveLayers],
   );
   const weatherBand = getWeatherBand(stormPct);
+  const masterIntensityBand = getWeatherBand(masterIntensityPct);
 
   const allPresets = useMemo(
     () => [...customPresets, ...BUILT_IN_PRESETS],
@@ -137,34 +141,49 @@ export default function App() {
   // Sync adaptive sky & OLED Night Mode CSS variables + deduplicated Android bar tint
   useAdaptiveTheme(stormIndex, visuals.nightMode);
 
-  // Push mix & master volume updates smoothly into procedural DSP engine
+  // Push mix & master volume updates smoothly into procedural DSP engine (single authoritative path)
   useEffect(() => {
-    engineRef.current?.setMix(effectiveLayers, 0.25);
-  }, [effectiveLayers]);
+    const tau = nextMixTauRef.current;
+    nextMixTauRef.current = 0.25;
+    engine.setMix(effectiveLayers, tau);
+  }, [engine, effectiveLayers]);
 
   useEffect(() => {
-    engineRef.current?.setMasterVolume(masterVolume / 100);
-  }, [masterVolume]);
+    engine.setMasterVolume(masterVolume / 100);
+  }, [engine, masterVolume]);
 
-  const handleFadeMultiplierChange = useCallback((multiplier01: number) => {
-    engineRef.current?.setFadeMultiplier(multiplier01);
-  }, []);
+  const handleFadeMultiplierChange = useCallback(
+    (multiplier01: number) => {
+      engine.setFadeMultiplier(multiplier01);
+    },
+    [engine],
+  );
 
   const resumeFadeRef = useRef<() => number>(() => 1);
+  const primeSilentAudioRef = useRef<() => void>(() => undefined);
 
-  const handlePlay = useCallback(async () => {
-    if (!engineRef.current) return;
-    engineRef.current.setMasterVolume(masterVolume / 100);
-    engineRef.current.setFadeMultiplier(resumeFadeRef.current());
-    await engineRef.current.start();
-    setIsPlaying(true);
-  }, [masterVolume]);
+  const handlePlay = useCallback(async (): Promise<boolean> => {
+    primeSilentAudioRef.current();
+    engine.setMasterVolume(masterVolume / 100);
+    engine.setFadeMultiplier(resumeFadeRef.current());
+    try {
+      const started = await engine.start();
+      if (started) {
+        setIsPlaying(true);
+        return true;
+      }
+      return false;
+    } catch {
+      setIsPlaying(false);
+      showToast('Unable to start audio playback — please tap Play again');
+      return false;
+    }
+  }, [engine, masterVolume, showToast]);
 
   const handlePause = useCallback(async () => {
-    if (!engineRef.current) return;
     setIsPlaying(false);
-    await engineRef.current.pause();
-  }, []);
+    await engine.pause();
+  }, [engine]);
 
   const {
     timerTotalSec,
@@ -250,9 +269,8 @@ export default function App() {
         next[id].enabled = true;
         if (next[id].level === 0) next[id].level = 55;
       }
+      nextMixTauRef.current = 0.16;
       setLayers(next);
-      // Push immediately to audio engine outside the state updater (StrictMode-pure)
-      engineRef.current?.setMix(next, 0.16);
 
       const label = LAYER_DESCRIPTORS[id].variants[variant].label;
       showToast(`${LAYER_DESCRIPTORS[id].name}: ${label}`);
@@ -263,16 +281,19 @@ export default function App() {
         }
         auditionTimeoutRef.current = window.setTimeout(() => {
           auditionTimeoutRef.current = null;
-          engineRef.current?.auditionLayer(id);
+          engine.auditionLayer(id);
         }, 80);
       }
     },
-    [isPlaying, setActivePresetId, setLayers, showToast],
+    [engine, isPlaying, setActivePresetId, setLayers, showToast],
   );
 
-  const handleAuditionLayer = useCallback((layerId: SoundLayerId) => {
-    engineRef.current?.auditionLayer(layerId);
-  }, []);
+  const handleAuditionLayer = useCallback(
+    (layerId: SoundLayerId) => {
+      engine.auditionLayer(layerId);
+    },
+    [engine],
+  );
 
   // Master Coast Intensity sweep (guides all active layers cleanly from 0% to 100%)
   const handleMasterStormSweep = useCallback(
@@ -317,10 +338,10 @@ export default function App() {
   const handleSelectPreset = useCallback(
     (preset: CoastalPreset) => {
       const cloned = cloneMix(preset.layers);
+      nextMixTauRef.current = 0.55;
       setLayers(cloned);
       setDrift({...preset.drift});
       setActivePresetId(preset.id);
-      engineRef.current?.setMix(cloned, 0.55);
       showToast(`Loaded ${preset.name}`);
     },
     [setActivePresetId, setDrift, setLayers, showToast],
@@ -370,16 +391,19 @@ export default function App() {
   }, [handleSelectPreset]);
 
   // Wire Android Lock-Screen MediaSession & Screen Wake Lock
-  const {wakeLockSupported, wakeLockActive} = useMediaSessionAndWakeLock({
+  const {wakeLockSupported, wakeLockActive, primeSilentAudio} = useMediaSessionAndWakeLock({
     isPlaying,
     presetName: activePresetName,
-    weatherLabel: `${weatherBand} Coast · ${stormPct}%`,
+    weatherLabel: `${weatherBand} Coast`,
     onPlay: () => void handlePlay(),
     onPause: () => void handlePause(),
     onNextPreset: () => cyclePreset(1),
     onPreviousPreset: () => cyclePreset(-1),
+    onDuck: (ducked) => engine.setAudioFocusDuck(ducked ? 0.35 : 1.0),
     wakeLockEnabled,
   });
+
+  primeSilentAudioRef.current = primeSilentAudio;
 
   const activeLayerCount = LAYER_ORDER.filter((id) => layers[id].enabled).length;
 
@@ -450,16 +474,18 @@ export default function App() {
             >
               Sleep &amp; Display
             </button>
-            <button
-              type="button"
-              onClick={() => navigateDesktopSection('android')}
-              className="hover:opacity-100 transition-opacity whitespace-nowrap shrink-0 cursor-pointer"
-              style={{
-                color: desktopUtilityTab === 'android' ? 'var(--accent)' : 'var(--text-muted)',
-              }}
-            >
-              Android APK
-            </button>
+            {!isNativeAndroid && (
+              <button
+                type="button"
+                onClick={() => navigateDesktopSection('android')}
+                className="hover:opacity-100 transition-opacity whitespace-nowrap shrink-0 cursor-pointer"
+                style={{
+                  color: desktopUtilityTab === 'android' ? 'var(--accent)' : 'var(--text-muted)',
+                }}
+              >
+                Android APK
+              </button>
+            )}
           </nav>
 
           {/* Zone 3: Single primary action */}
@@ -510,7 +536,7 @@ export default function App() {
                   nightMode={visuals.nightMode}
                   isPlaying={isPlaying}
                   layers={effectiveLayers}
-                  telemetry={engineRef.current.telemetry}
+                  telemetry={engine.telemetry}
                 />
 
                 {/* Measured contrast scrim for legible overlay text */}
@@ -629,7 +655,7 @@ export default function App() {
                         Coast Intensity (All Active Layers)
                       </label>
                       <span className="font-mono-data" style={{color: 'var(--accent)'}}>
-                        {weatherBand} · {masterIntensityPct}%
+                        {masterIntensityBand} · {masterIntensityPct}%
                       </span>
                     </div>
                     <input
@@ -688,7 +714,9 @@ export default function App() {
             {/* Desktop Utility Panel (mounted only on lg+ viewports to prevent duplicate DOM IDs) */}
             {isDesktop && (
               <section id="utility-deck" className="surface-panel rounded-3xl p-6">
-                <div className="grid grid-cols-3 gap-1.5 rounded-xl p-1 bg-black/20 mb-6">
+                <div
+                  className={`grid ${isNativeAndroid ? 'grid-cols-2' : 'grid-cols-3'} gap-1.5 rounded-xl p-1 bg-black/20 mb-6`}
+                >
                   <button
                     type="button"
                     onClick={() => setDesktopUtilityTab('presets')}
@@ -715,19 +743,21 @@ export default function App() {
                   >
                     Sleep &amp; Display
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => setDesktopUtilityTab('android')}
-                    className="min-h-[40px] rounded-lg text-xs font-medium transition-colors whitespace-nowrap cursor-pointer"
-                    style={{
-                      backgroundColor:
-                        desktopUtilityTab === 'android' ? 'var(--surface-elevated)' : 'transparent',
-                      color:
-                        desktopUtilityTab === 'android' ? 'var(--accent)' : 'var(--text-muted)',
-                    }}
-                  >
-                    Android APK
-                  </button>
+                  {!isNativeAndroid && (
+                    <button
+                      type="button"
+                      onClick={() => setDesktopUtilityTab('android')}
+                      className="min-h-[40px] rounded-lg text-xs font-medium transition-colors whitespace-nowrap cursor-pointer"
+                      style={{
+                        backgroundColor:
+                          desktopUtilityTab === 'android' ? 'var(--surface-elevated)' : 'transparent',
+                        color:
+                          desktopUtilityTab === 'android' ? 'var(--accent)' : 'var(--text-muted)',
+                      }}
+                    >
+                      Android APK
+                    </button>
+                  )}
                 </div>
 
                 {desktopUtilityTab === 'presets' && (
@@ -760,7 +790,7 @@ export default function App() {
                   />
                 )}
 
-                {desktopUtilityTab === 'android' && <AndroidApkPanel />}
+                {!isNativeAndroid && desktopUtilityTab === 'android' && <AndroidApkPanel />}
               </section>
             )}
           </div>
@@ -858,7 +888,7 @@ export default function App() {
               </section>
             )}
 
-            {!isDesktop && mobileTab === 'android' && (
+            {!isDesktop && !isNativeAndroid && mobileTab === 'android' && (
               <section className="surface-panel rounded-3xl p-5">
                 <AndroidApkPanel />
               </section>
@@ -876,13 +906,15 @@ export default function App() {
           borderColor: 'var(--border-subtle)',
         }}
       >
-        <div className="grid grid-cols-4 h-14 items-center">
+        <div className={`grid ${isNativeAndroid ? 'grid-cols-3' : 'grid-cols-4'} h-14 items-center`}>
           {(
             [
               {id: 'mixer', label: 'Mixer', icon: SlidersHorizontal},
               {id: 'presets', label: 'Presets', icon: Bookmark},
               {id: 'timer', label: 'Timer', icon: Clock},
-              {id: 'android', label: 'Android', icon: Smartphone},
+              ...(!isNativeAndroid
+                ? [{id: 'android' as const, label: 'Android', icon: Smartphone}]
+                : []),
             ] as const
           ).map((item) => {
             const Icon = item.icon;

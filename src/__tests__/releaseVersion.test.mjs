@@ -1,5 +1,6 @@
 import {describe, expect, it} from 'vitest';
 import {
+  compareSemVerTags,
   computeAndroidVersionCode,
   resolveReleaseVersion,
 } from '../../scripts/resolve-release-version.mjs';
@@ -76,6 +77,27 @@ describe('Android GitHub Release version resolver', () => {
     expect(res.reason).toBe('head-already-tagged');
   });
 
+  it('ranks stable SemVer tags above prereleases when multiple tags point at HEAD', () => {
+    const ordered = ['v1.0.0-rc.2', 'v1.0.0', 'v1.0.0-rc.1', 'v1.0.0-alpha.1'].sort(
+      compareSemVerTags,
+    );
+    expect(ordered).toEqual(['v1.0.0-alpha.1', 'v1.0.0-rc.1', 'v1.0.0-rc.2', 'v1.0.0']);
+
+    const res = resolveReleaseVersion({
+      packageVersion: '1.0.0',
+      existingTags: ['v1.0.0-rc.1', 'v1.0.0'],
+      headTags: ['v1.0.0-rc.1', 'v1.0.0'],
+      eventName: 'push',
+      ref: 'refs/heads/main',
+      refType: 'branch',
+      runNumber: 6,
+    });
+
+    expect(res.tag).toBe('v1.0.0');
+    expect(res.prerelease).toBe(false);
+    expect(res.shouldRelease).toBe(false);
+  });
+
   it('uses the pushed tag and marks SemVer pre-releases properly on v* tag pushes', () => {
     const pre = resolveReleaseVersion({
       packageVersion: '1.0.0',
@@ -94,6 +116,16 @@ describe('Android GitHub Release version resolver', () => {
 
     const stableCode = computeAndroidVersionCode('1.1.0');
     expect(stableCode).toBeGreaterThan(pre.versionCode);
+  });
+
+  it('clamps extreme SemVer components so Android versionCode never overflows 2.1B', () => {
+    const maxCode = computeAndroidVersionCode('999.9999.9999');
+    expect(maxCode).toBeLessThanOrEqual(2_100_000_000);
+    expect(maxCode).toBe(200 * 10_000_000 + 999 * 10_000 + 999 * 10 + 9);
+
+    const clampedMinor = computeAndroidVersionCode('1.1200.0');
+    const nextMajor = computeAndroidVersionCode('2.0.0');
+    expect(clampedMinor).toBeLessThan(nextMajor);
   });
 
   it('supports manual workflow_dispatch with custom tag and prerelease flag', () => {

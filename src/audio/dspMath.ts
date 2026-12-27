@@ -19,6 +19,24 @@ export function strouhalNumber(Re: number): number {
 }
 
 /**
+ * Sample-rate-invariant 1-pole lowpass smoothing coefficient alpha = 1 - exp(-2*pi*fc/sr).
+ */
+export function onePoleAlpha(cutoffHz: number, sr: number): number {
+  const safeSr = Math.max(8000, sr);
+  const safeFc = Math.max(1, Math.min(safeSr * 0.45, cutoffHz));
+  return 1.0 - Math.exp((-2.0 * Math.PI * safeFc) / safeSr);
+}
+
+/**
+ * Sample-rate-invariant per-sample exponential decay multiplier exp(-1 / (tau * sr)).
+ */
+export function expDecayCoeff(tauSeconds: number, sr: number): number {
+  const safeSr = Math.max(8000, sr);
+  const safeTau = Math.max(0.00005, tauSeconds);
+  return Math.exp(-1.0 / (safeTau * safeSr));
+}
+
+/**
  * Faust pm.modeFilter float32-safe pole radius: 1 - r = 2*t/(1+t), t = tanh(u/2).
  * Guarantees strictly stable resonator decay (0 < r < 1) even at long T60 values.
  */

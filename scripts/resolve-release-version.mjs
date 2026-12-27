@@ -22,14 +22,10 @@ export function computeAndroidVersionCode(versionName, fallbackRunNumber = 1) {
     return safeRun;
   }
 
-  const major = Number.parseInt(match[1], 10);
-  const minor = Number.parseInt(match[2], 10);
-  const patch = Number.parseInt(match[3], 10);
+  const major = Math.min(200, Math.max(0, Number.parseInt(match[1], 10)));
+  const minor = Math.min(999, Math.max(0, Number.parseInt(match[2], 10)));
+  const patch = Math.min(999, Math.max(0, Number.parseInt(match[3], 10)));
   const prerelease = match[4];
-
-  if (major > 200 || minor > 999 || patch > 999) {
-    return safeRun;
-  }
 
   const base = major * 10_000_000 + minor * 10_000 + patch * 10;
   if (!prerelease) {
@@ -39,6 +35,51 @@ export function computeAndroidVersionCode(versionName, fallbackRunNumber = 1) {
   const numMatch = /(\d+)(?!.*\d)/.exec(prerelease);
   const preNum = numMatch ? Math.min(8, Math.max(0, Number.parseInt(numMatch[1], 10))) : 0;
   return Math.max(1, base + preNum);
+}
+
+/**
+ * Compares two SemVer tag strings (e.g. v1.0.0-rc.1 < v1.0.0) in ascending SemVer precedence.
+ * @param {string} a
+ * @param {string} b
+ * @returns {number}
+ */
+export function compareSemVerTags(a, b) {
+  const ma = SEMVER_CORE_RE.exec(String(a || '').trim());
+  const mb = SEMVER_CORE_RE.exec(String(b || '').trim());
+  if (!ma || !mb) {
+    return String(a).localeCompare(String(b), undefined, {numeric: true});
+  }
+  for (let i = 1; i <= 3; i++) {
+    const diff = Number.parseInt(ma[i], 10) - Number.parseInt(mb[i], 10);
+    if (diff !== 0) return diff;
+  }
+  const preA = ma[4];
+  const preB = mb[4];
+  if (!preA && !preB) return 0;
+  if (!preA) return 1; // Stable release outranks prerelease
+  if (!preB) return -1;
+
+  const partsA = preA.split('.');
+  const partsB = preB.split('.');
+  const len = Math.max(partsA.length, partsB.length);
+  for (let i = 0; i < len; i++) {
+    const pa = partsA[i];
+    const pb = partsB[i];
+    if (pa === undefined) return -1;
+    if (pb === undefined) return 1;
+    const numA = /^\d+$/.test(pa);
+    const numB = /^\d+$/.test(pb);
+    if (numA && numB) {
+      const diff = Number.parseInt(pa, 10) - Number.parseInt(pb, 10);
+      if (diff !== 0) return diff;
+    } else if (numA !== numB) {
+      return numA ? -1 : 1;
+    } else {
+      const cmp = pa.localeCompare(pb);
+      if (cmp !== 0) return cmp;
+    }
+  }
+  return 0;
 }
 
 /**
@@ -111,7 +152,7 @@ export function resolveReleaseVersion(options) {
   const cleanHeadTags = headTags
     .map((t) => String(t).trim())
     .filter((t) => /^v\d+\.\d+\.\d+/.test(t))
-    .sort((a, b) => a.localeCompare(b, undefined, {numeric: true}));
+    .sort(compareSemVerTags);
 
   if (eventName === 'push' && refType === 'branch' && cleanHeadTags.length > 0) {
     const existingTag = cleanHeadTags[cleanHeadTags.length - 1];

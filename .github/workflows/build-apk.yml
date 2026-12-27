@@ -69,7 +69,7 @@ jobs:
         run: node scripts/resolve-release-version.mjs
 
       - name: Install web dependencies
-        run: bun install --no-frozen-lockfile
+        run: bun install --frozen-lockfile
 
       - name: Type-check and run unit tests
         run: |
@@ -121,7 +121,7 @@ jobs:
               f.write(png)
           EOF
             cp public/pwa-512x512.png assets/splash.png
-            npx --yes @capacitor/assets generate --android \
+            npx --yes @capacitor/assets@3 generate --android \
               --iconBackgroundColor '#08131c' \
               --splashBackgroundColor '#08131c'
             if [ ! -f "android/app/src/main/res/mipmap-mdpi/ic_launcher_background.png" ]; then

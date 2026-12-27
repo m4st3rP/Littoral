@@ -81,7 +81,16 @@ export const CoastalHorizonCanvas: React.FC<CoastalHorizonCanvasProps> = ({
       }) as CanvasRenderingContext2D | null) || canvas.getContext('2d', {alpha: false});
     if (!ctx) return;
 
-    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const motionMediaQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
+    let reducedMotion = motionMediaQuery.matches;
+    const handleMotionChange = (ev: MediaQueryListEvent) => {
+      reducedMotion = ev.matches;
+    };
+    if (typeof motionMediaQuery.addEventListener === 'function') {
+      motionMediaQuery.addEventListener('change', handleMotionChange);
+    } else if (typeof motionMediaQuery.addListener === 'function') {
+      motionMediaQuery.addListener(handleMotionChange);
+    }
 
     const rain: RainParticle[] = Array.from({length: MAX_RAIN}, (_, idx) => ({
       x: Math.random(),
@@ -137,11 +146,15 @@ export const CoastalHorizonCanvas: React.FC<CoastalHorizonCanvasProps> = ({
       cloudCtx.restore();
     };
 
-    // Cached vertical sky and sea gradients keyed by rounded RGB + canvas height
+    // Cached sky, sea, orb glow, and water shimmer gradients
     let cachedSkyKey = '';
     let cachedSkyGrad: CanvasGradient | null = null;
     let cachedSeaKey = '';
     let cachedSeaGrad: CanvasGradient | null = null;
+    let cachedOrbKey = '';
+    let cachedOrbGrad: CanvasGradient | null = null;
+    let cachedShimmerKey = '';
+    let cachedShimmerGrad: CanvasGradient | null = null;
 
     let width = 0;
     let height = 0;
@@ -157,6 +170,8 @@ export const CoastalHorizonCanvas: React.FC<CoastalHorizonCanvasProps> = ({
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       cachedSkyKey = '';
       cachedSeaKey = '';
+      cachedOrbKey = '';
+      cachedShimmerKey = '';
     };
 
     resize();
@@ -166,6 +181,7 @@ export const CoastalHorizonCanvas: React.FC<CoastalHorizonCanvasProps> = ({
     let rafId = 0;
     let isForeground = true;
     let lastPerf = performance.now();
+    let lastRenderPerf = 0;
     let simTime = 0;
     let smoothStorm = stateRef.current.stormIndex;
     let smoothWaveEnergy = 0.25;
@@ -180,9 +196,14 @@ export const CoastalHorizonCanvas: React.FC<CoastalHorizonCanvasProps> = ({
       }
       rafId = window.requestAnimationFrame(renderFrame);
 
+      if (reducedMotion && lastRenderPerf > 0 && now - lastRenderPerf < 250) {
+        return;
+      }
+      lastRenderPerf = now;
+
       const s = stateRef.current;
       const rawDt = (now - lastPerf) / 1000;
-      const dt = Math.min(0.05, Math.max(0.0005, rawDt));
+      const dt = Math.min(reducedMotion ? 0.25 : 0.05, Math.max(0.0005, rawDt));
       lastPerf = now;
 
       const smoothFactor = 1 - Math.exp(-dt * 3.5);
@@ -241,15 +262,23 @@ export const CoastalHorizonCanvas: React.FC<CoastalHorizonCanvasProps> = ({
       ctx.fillStyle = cachedSkyGrad;
       ctx.fillRect(0, 0, w, horizonY + 8);
 
-      // 2. Starfield & moonlight glow in Night Mode
+      // 2. Starfield (batched into 3 twinkle buckets) & moonlight glow in Night Mode
       const starVisibility = smoothNight * Math.max(0, 1 - smoothStorm * 1.1);
       if (starVisibility > 0.02) {
-        for (let i = 0; i < STAR_COUNT; i++) {
-          const st = stars[i];
-          const twinkle = 0.55 + 0.45 * Math.sin(simTime * st.speed + st.phase);
-          ctx.fillStyle = `rgba(222, 234, 250, ${(starVisibility * twinkle * 0.62).toFixed(3)})`;
+        for (let b = 0; b < 3; b++) {
+          const bucketAlpha = starVisibility * (0.28 + b * 0.16);
+          ctx.fillStyle = `rgba(222, 234, 250, ${bucketAlpha.toFixed(3)})`;
           ctx.beginPath();
-          ctx.arc(st.x * w, st.y * h, st.r, 0, Math.PI * 2);
+          for (let i = 0; i < STAR_COUNT; i++) {
+            const st = stars[i];
+            const twinkle = 0.55 + 0.45 * Math.sin(simTime * st.speed + st.phase);
+            const bucket = twinkle < 0.42 ? 0 : twinkle < 0.76 ? 1 : 2;
+            if (bucket !== b) continue;
+            const sx = st.x * w;
+            const sy = st.y * h;
+            ctx.moveTo(sx + st.r, sy);
+            ctx.arc(sx, sy, st.r, 0, Math.PI * 2);
+          }
           ctx.fill();
         }
       }
@@ -258,26 +287,37 @@ export const CoastalHorizonCanvas: React.FC<CoastalHorizonCanvasProps> = ({
       const orbY = horizonY * 0.44;
       const orbCalmVisibility = Math.max(0.14, 1 - smoothStorm * 0.8);
       const glowRadius = Math.min(w, h) * (0.3 + orbCalmVisibility * 0.18);
-      const orbGlow = ctx.createRadialGradient(orbX, orbY, 2, orbX, orbY, glowRadius);
-      if (smoothNight > 0.5) {
-        orbGlow.addColorStop(0, `rgba(210, 228, 252, ${(0.3 * orbCalmVisibility).toFixed(3)})`);
-        orbGlow.addColorStop(0.4, `rgba(120, 158, 208, ${(0.12 * orbCalmVisibility).toFixed(3)})`);
-        orbGlow.addColorStop(1, 'rgba(6, 11, 19, 0)');
-      } else {
-        orbGlow.addColorStop(0, `rgba(170, 232, 224, ${(0.28 * orbCalmVisibility).toFixed(3)})`);
-        orbGlow.addColorStop(0.42, `rgba(105, 185, 194, ${(0.11 * orbCalmVisibility).toFixed(3)})`);
-        orbGlow.addColorStop(1, 'rgba(20, 48, 66, 0)');
+      const orbKey = `${Math.round(smoothNight * 50)}|${Math.round(orbCalmVisibility * 40)}|${w}|${h}`;
+      if (orbKey !== cachedOrbKey || !cachedOrbGrad) {
+        cachedOrbKey = orbKey;
+        const g = ctx.createRadialGradient(orbX, orbY, 2, orbX, orbY, glowRadius);
+        const r0 = Math.round(lerp(170, 210, smoothNight));
+        const g0 = Math.round(lerp(232, 228, smoothNight));
+        const b0 = Math.round(lerp(224, 252, smoothNight));
+        const a0 = lerp(0.28, 0.3, smoothNight) * orbCalmVisibility;
+        const r1 = Math.round(lerp(105, 120, smoothNight));
+        const g1 = Math.round(lerp(185, 158, smoothNight));
+        const b1 = Math.round(lerp(194, 208, smoothNight));
+        const a1 = lerp(0.11, 0.12, smoothNight) * orbCalmVisibility;
+        const r2 = Math.round(lerp(20, 6, smoothNight));
+        const g2 = Math.round(lerp(48, 11, smoothNight));
+        const b2 = Math.round(lerp(66, 19, smoothNight));
+        g.addColorStop(0, `rgba(${r0}, ${g0}, ${b0}, ${a0.toFixed(3)})`);
+        g.addColorStop(0.41, `rgba(${r1}, ${g1}, ${b1}, ${a1.toFixed(3)})`);
+        g.addColorStop(1, `rgba(${r2}, ${g2}, ${b2}, 0)`);
+        cachedOrbGrad = g;
       }
-      ctx.fillStyle = orbGlow;
+      ctx.fillStyle = cachedOrbGrad;
       ctx.fillRect(0, 0, w, horizonY + 6);
 
       if (orbCalmVisibility > 0.22) {
-        ctx.fillStyle =
-          smoothNight > 0.5
-            ? `rgba(228, 238, 252, ${(0.62 * orbCalmVisibility).toFixed(3)})`
-            : `rgba(225, 248, 244, ${(0.56 * orbCalmVisibility).toFixed(3)})`;
+        const discR = Math.round(lerp(225, 228, smoothNight));
+        const discG = Math.round(lerp(248, 238, smoothNight));
+        const discB = Math.round(lerp(244, 252, smoothNight));
+        const discA = lerp(0.56, 0.62, smoothNight) * orbCalmVisibility;
+        ctx.fillStyle = `rgba(${discR}, ${discG}, ${discB}, ${discA.toFixed(3)})`;
         ctx.beginPath();
-        ctx.arc(orbX, orbY, smoothNight > 0.5 ? 12 : 14, 0, Math.PI * 2);
+        ctx.arc(orbX, orbY, lerp(14, 12, smoothNight), 0, Math.PI * 2);
         ctx.fill();
       }
 
@@ -305,9 +345,9 @@ export const CoastalHorizonCanvas: React.FC<CoastalHorizonCanvasProps> = ({
         ? 0.5 + (s.layers.wind.intensity / 100) * 2.4 + s.telemetry.gustEnergy * 0.9
         : 0.45;
       const cloudDensity = 0.28 + smoothStorm * 0.72;
-      const cr = smoothNight > 0.5 ? 42 : Math.round(lerp(130, 56, smoothStorm));
-      const cgCol = smoothNight > 0.5 ? 58 : Math.round(lerp(168, 72, smoothStorm));
-      const cb = smoothNight > 0.5 ? 82 : Math.round(lerp(186, 90, smoothStorm));
+      const cr = Math.round(lerp(lerp(130, 56, smoothStorm), 42, smoothNight));
+      const cgCol = Math.round(lerp(lerp(168, 72, smoothStorm), 58, smoothNight));
+      const cb = Math.round(lerp(lerp(186, 90, smoothStorm), 82, smoothNight));
       updateCloudSprite(cr, cgCol, cb);
 
       const prevAlpha = ctx.globalAlpha;
@@ -328,7 +368,7 @@ export const CoastalHorizonCanvas: React.FC<CoastalHorizonCanvasProps> = ({
       // 5. Distant Lighthouse Beam when Foghorn layer is enabled
       if (s.layers.foghorn.enabled && s.layers.foghorn.level > 0) {
         const sweep = Math.max(0, Math.sin(simTime * 0.55));
-        const beamAlpha = Math.pow(sweep, 4) * (smoothNight > 0.5 ? 0.32 : 0.28);
+        const beamAlpha = Math.pow(sweep, 4) * lerp(0.28, 0.32, smoothNight);
         if (beamAlpha > 0.005) {
           const lx = w * 0.14;
           const ly = horizonY - 5;
@@ -360,18 +400,21 @@ export const CoastalHorizonCanvas: React.FC<CoastalHorizonCanvasProps> = ({
       ctx.fillStyle = cachedSeaGrad;
       ctx.fillRect(0, horizonY - 2, w, h - horizonY + 4);
 
-      // Clearer silver-blue moonlight shimmer path on water in Night Mode
+      // Clearer silver-blue moonlight shimmer path on water in Night Mode (cached gradient)
       if (orbCalmVisibility > 0.18) {
-        const shimmerAlpha = (smoothNight > 0.5 ? 0.24 : 0.16) * orbCalmVisibility;
-        const shGrad = ctx.createLinearGradient(0, horizonY, 0, h * 0.9);
-        shGrad.addColorStop(
-          0,
-          smoothNight > 0.5
-            ? `rgba(196, 220, 248, ${shimmerAlpha.toFixed(3)})`
-            : `rgba(145, 224, 216, ${shimmerAlpha.toFixed(3)})`,
-        );
-        shGrad.addColorStop(1, 'rgba(0,0,0,0)');
-        ctx.fillStyle = shGrad;
+        const shimmerAlpha = lerp(0.16, 0.24, smoothNight) * orbCalmVisibility;
+        const shR = Math.round(lerp(145, 196, smoothNight));
+        const shG = Math.round(lerp(224, 220, smoothNight));
+        const shB = Math.round(lerp(216, 248, smoothNight));
+        const shimmerKey = `${shR},${shG},${shB}|${Math.round(shimmerAlpha * 100)}|${h}`;
+        if (shimmerKey !== cachedShimmerKey || !cachedShimmerGrad) {
+          cachedShimmerKey = shimmerKey;
+          const sg = ctx.createLinearGradient(0, horizonY, 0, h * 0.9);
+          sg.addColorStop(0, `rgba(${shR}, ${shG}, ${shB}, ${shimmerAlpha.toFixed(3)})`);
+          sg.addColorStop(1, 'rgba(0,0,0,0)');
+          cachedShimmerGrad = sg;
+        }
+        ctx.fillStyle = cachedShimmerGrad;
         ctx.beginPath();
         ctx.moveTo(orbX - 20, horizonY);
         ctx.lineTo(orbX + 20, horizonY);
@@ -417,7 +460,7 @@ export const CoastalHorizonCanvas: React.FC<CoastalHorizonCanvasProps> = ({
         ctx.lineTo(w, h);
         ctx.closePath();
 
-        const ridgeLift = smoothNight > 0.5 ? (1 - depthT) * 9 + 4 : 4;
+        const ridgeLift = lerp(4, (1 - depthT) * 9 + 4, smoothNight);
         const r = Math.round(lerp(seaTopR + ridgeLift, seaBotR + 2, depthT));
         const g = Math.round(lerp(seaTopG + ridgeLift * 1.35, seaBotG + 4, depthT));
         const b = Math.round(lerp(seaTopB + ridgeLift * 1.85, seaBotB + 7, depthT));
@@ -427,13 +470,13 @@ export const CoastalHorizonCanvas: React.FC<CoastalHorizonCanvasProps> = ({
         const baseFoam = 0.16 + smoothWaveEnergy * 0.24 + waveIntensity * 0.16;
         const foamAlpha = Math.min(
           0.72,
-          baseFoam * (0.55 + depthT * 0.5) * (smoothNight > 0.5 ? 1.08 : 0.92),
+          baseFoam * (0.55 + depthT * 0.5) * lerp(0.92, 1.08, smoothNight),
         );
-        ctx.strokeStyle =
-          smoothNight > 0.5
-            ? `rgba(186, 214, 244, ${foamAlpha.toFixed(3)})`
-            : `rgba(182, 236, 232, ${foamAlpha.toFixed(3)})`;
-        ctx.lineWidth = (1.35 + depthT * 0.65) * (smoothNight > 0.5 ? 1.12 : 1.0);
+        const foamR = Math.round(lerp(182, 186, smoothNight));
+        const foamG = Math.round(lerp(236, 214, smoothNight));
+        const foamB = Math.round(lerp(232, 244, smoothNight));
+        ctx.strokeStyle = `rgba(${foamR}, ${foamG}, ${foamB}, ${foamAlpha.toFixed(3)})`;
+        ctx.lineWidth = (1.35 + depthT * 0.65) * lerp(1.0, 1.12, smoothNight);
         ctx.beginPath();
         if (nPts > 0) {
           ctx.moveTo(ridgeX[0], ridgeY[0]);
@@ -455,9 +498,12 @@ export const CoastalHorizonCanvas: React.FC<CoastalHorizonCanvasProps> = ({
           (s.layers.wind.enabled ? (s.layers.wind.intensity / 100) * 0.34 : 0.05) +
           s.telemetry.gustEnergy * 0.14;
 
-        ctx.lineWidth = smoothNight > 0.5 ? 1.2 : 1.05;
-        const dropColorBase = smoothNight > 0.5 ? '194, 218, 245' : '202, 232, 242';
-        const nightRainBoost = smoothNight > 0.5 ? 1.18 : 1.0;
+        ctx.lineWidth = lerp(1.05, 1.2, smoothNight);
+        const rainR = Math.round(lerp(202, 194, smoothNight));
+        const rainG = Math.round(lerp(232, 218, smoothNight));
+        const rainB = Math.round(lerp(242, 245, smoothNight));
+        const dropColorBase = `${rainR}, ${rainG}, ${rainB}`;
+        const nightRainBoost = lerp(1.0, 1.18, smoothNight);
         const lenScale = 0.75 + rainInt * 0.9;
         const speedScale = (0.9 + rainInt * 1.35) * dt * motionScale;
 
@@ -527,6 +573,11 @@ export const CoastalHorizonCanvas: React.FC<CoastalHorizonCanvasProps> = ({
     rafId = window.requestAnimationFrame(renderFrame);
 
     return () => {
+      if (typeof motionMediaQuery.removeEventListener === 'function') {
+        motionMediaQuery.removeEventListener('change', handleMotionChange);
+      } else if (typeof motionMediaQuery.removeListener === 'function') {
+        motionMediaQuery.removeListener(handleMotionChange);
+      }
       window.removeEventListener('littoral:appVisibility', handleAppVisibility);
       document.removeEventListener('visibilitychange', handleDocumentVisibility);
       if (rafId !== 0) {

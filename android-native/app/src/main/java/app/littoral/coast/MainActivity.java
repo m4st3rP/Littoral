@@ -7,6 +7,8 @@ import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
@@ -38,7 +40,23 @@ public class MainActivity extends BridgeActivity {
 
     private int currentBarColor = Color.parseColor("#08131c");
     private boolean notificationPermissionRequested = false;
+    private boolean activityVisible = false;
     private BackgroundAudioContainer backgroundAudioContainer;
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final LittoralMediaState.ActionListener mediaActionListener =
+            action -> runOnUiThread(() -> dispatchMediaActionToJs(action));
+    private final Runnable backgroundPauseSuspendRunnable = () -> {
+        if (!activityVisible && !LittoralMediaState.isPlaying()) {
+            if (backgroundAudioContainer != null) {
+                backgroundAudioContainer.restoreHidden();
+            }
+            if (bridge != null && bridge.getWebView() != null) {
+                WebView webView = bridge.getWebView();
+                webView.onPause();
+                webView.pauseTimers();
+            }
+        }
+    };
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
@@ -47,7 +65,7 @@ public class MainActivity extends BridgeActivity {
         configureNonFullscreenWindow();
         setupWebViewForBackgroundAudio();
 
-        LittoralMediaState.setActionListener(action -> runOnUiThread(() -> dispatchMediaActionToJs(action)));
+        LittoralMediaState.setActionListener(mediaActionListener);
     }
 
     @Override
@@ -61,6 +79,8 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onResume() {
         super.onResume();
+        activityVisible = true;
+        mainHandler.removeCallbacks(backgroundPauseSuspendRunnable);
         applySystemBarAppearance();
         if (bridge != null && bridge.getWebView() != null) {
             bridge.getWebView().onResume();
@@ -71,6 +91,7 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     public void onPause() {
+        activityVisible = false;
         dispatchAppVisibilityToJs(false);
         super.onPause();
         keepWebViewAudioAliveIfPlaying();
@@ -78,13 +99,15 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     public void onStop() {
+        activityVisible = false;
         super.onStop();
         keepWebViewAudioAliveIfPlaying();
     }
 
     @Override
     public void onDestroy() {
-        LittoralMediaState.setActionListener(null);
+        mainHandler.removeCallbacks(backgroundPauseSuspendRunnable);
+        LittoralMediaState.clearActionListener(mediaActionListener);
         if (!isChangingConfigurations()) {
             Intent stopIntent = new Intent(this, LittoralMediaService.class);
             stopIntent.setAction(LittoralMediaService.ACTION_STOP);
@@ -198,9 +221,7 @@ public class MainActivity extends BridgeActivity {
         if (bridge == null || bridge.getWebView() == null) return;
         WebView webView = bridge.getWebView();
         if ("play".equals(action) || "next".equals(action) || "previous".equals(action)) {
-            if ("play".equals(action)) {
-                LittoralMediaState.setPlaying(true);
-            }
+            mainHandler.removeCallbacks(backgroundPauseSuspendRunnable);
             if (backgroundAudioContainer != null) {
                 backgroundAudioContainer.forceVisible();
             }
@@ -244,6 +265,10 @@ public class MainActivity extends BridgeActivity {
             super.dispatchWindowVisibilityChanged(View.VISIBLE);
         }
 
+        void restoreHidden() {
+            super.dispatchWindowVisibilityChanged(View.GONE);
+        }
+
         @Override
         public void dispatchWindowVisibilityChanged(int visibility) {
             if (visibility != View.VISIBLE && LittoralMediaState.isPlaying()) {
@@ -269,7 +294,11 @@ public class MainActivity extends BridgeActivity {
                 LittoralMediaState.setPlaying(isPlaying);
 
                 if (isPlaying) {
+                    mainHandler.removeCallbacks(backgroundPauseSuspendRunnable);
                     requestNotificationPermissionIfNeeded();
+                } else if (!activityVisible) {
+                    mainHandler.removeCallbacks(backgroundPauseSuspendRunnable);
+                    mainHandler.postDelayed(backgroundPauseSuspendRunnable, 650L);
                 }
 
                 Intent serviceIntent = new Intent(MainActivity.this, LittoralMediaService.class);
