@@ -258,4 +258,39 @@ describe('AudioWorklet processors (real-time DSP process loops)', () => {
     expect(gravelApexEnergy).toBeGreaterThan(0);
     expect(quadBirdEnergy).toBeGreaterThan(0);
   });
+
+  it('keeps harbor bell modal bank silent when idle and wakes cleanly on strike', () => {
+    const proc = new LittoralActorsProcessor();
+    const outs = Array.from({length: 4}, () => [new Float32Array(128), new Float32Array(128)]);
+    // Enable bell at low swell/intensity so wave-roll ODE stays below strike threshold
+    const params = makeParamRecord(ACTORS_WORKLET_PARAM_DESCRIPTORS, {
+      bellEnabled: 1,
+      bellIntensity: 0,
+      bellVariant: 0,
+      seaSwell: 0,
+    });
+
+    let idleEnergy = 0;
+    for (let block = 0; block < 20; block++) {
+      proc.process([], outs, params);
+      for (let i = 0; i < 128; i++) {
+        idleEnergy += Math.abs(outs[2][0][i]) + Math.abs(outs[2][1][i]);
+      }
+    }
+    expect(idleEnergy).toBe(0);
+
+    // Strike wakes the 24-mode bank immediately
+    proc.port.onmessage?.({
+      data: {type: 'bellStrike', delaySec: 0, tapper: 1, velocity: 0.4, variant: 0},
+    } as MessageEvent);
+
+    let strikeEnergy = 0;
+    for (let block = 0; block < 10; block++) {
+      proc.process([], outs, params);
+      for (let i = 0; i < 128; i++) {
+        strikeEnergy += Math.abs(outs[2][0][i]) + Math.abs(outs[2][1][i]);
+      }
+    }
+    expect(strikeEnergy).toBeGreaterThan(0);
+  });
 });

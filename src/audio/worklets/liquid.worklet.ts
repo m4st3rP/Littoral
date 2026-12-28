@@ -1,4 +1,4 @@
-import {expDecayCoeff, onePoleAlpha} from '../dspMath';
+import {expDecayCoeff, fastSinHalfTurn, onePoleAlpha} from '../dspMath';
 import {LIQUID_WORKLET_PARAM_DESCRIPTORS} from '../workletParams';
 
 /**
@@ -58,10 +58,10 @@ export class LittoralLiquidProcessor extends AudioWorkletProcessor {
   private readonly pkL = new Float32Array(7);
   private readonly pkR = new Float32Array(7);
 
-  // Wave Minnaert bubble pool (20 voices)
+  // Wave Minnaert bubble pool (20 voices; wPhase normalized to half-turns [-1, 1))
   private readonly wavePoolSize = 20;
   private readonly wActive = new Uint8Array(20);
-  private readonly wPhase = new Float64Array(20);
+  private readonly wPhase = new Float32Array(20);
   private readonly wF0 = new Float32Array(20);
   private readonly wD = new Float32Array(20);
   private readonly wXi = new Float32Array(20);
@@ -72,10 +72,10 @@ export class LittoralLiquidProcessor extends AudioWorkletProcessor {
   private readonly wGainR = new Float32Array(20);
   private wavePoolCleared = true;
 
-  // Rain puddle Minnaert bubble pool (48 voices)
+  // Rain puddle Minnaert bubble pool (48 voices; phases normalized to half-turns [-1, 1))
   private readonly rainPoolSize = 48;
   private readonly rActive = new Uint8Array(48);
-  private readonly rPhase = new Float64Array(48);
+  private readonly rPhase = new Float32Array(48);
   private readonly rF0 = new Float32Array(48);
   private readonly rD = new Float32Array(48);
   private readonly rXi = new Float32Array(48);
@@ -84,8 +84,8 @@ export class LittoralLiquidProcessor extends AudioWorkletProcessor {
   private readonly rDecay = new Float32Array(48);
   private readonly rGainL = new Float32Array(48);
   private readonly rGainR = new Float32Array(48);
-  private readonly rClickPhase = new Float64Array(48);
-  private readonly rClickOmega = new Float32Array(48);
+  private readonly rClickPhase = new Float32Array(48);
+  private readonly rClickStep = new Float32Array(48);
   private readonly rClickEnv = new Float32Array(48);
   private readonly rClickDecay = new Float32Array(48);
   private rainPoolCleared = true;
@@ -114,9 +114,9 @@ export class LittoralLiquidProcessor extends AudioWorkletProcessor {
   private readonly dpDecay = new Float32Array(16);
   private readonly dpGainL = new Float32Array(16);
   private readonly dpGainR = new Float32Array(16);
-  private readonly dpPhase = new Float64Array(16);
-  private readonly dpOmega = new Float32Array(16);
-  private readonly dpOmegaMul = new Float32Array(16);
+  private readonly dpPhase = new Float32Array(16);
+  private readonly dpStep = new Float32Array(16);
+  private readonly dpStepMul = new Float32Array(16);
   private readonly dpClickEnv = new Float32Array(16);
   private readonly dpClickDecay = new Float32Array(16);
   private readonly dpIc1 = new Float32Array(16);
@@ -244,7 +244,7 @@ export class LittoralLiquidProcessor extends AudioWorkletProcessor {
     );
     const betaClick = fClick * 2.0;
     this.rClickPhase[idx] = 0;
-    this.rClickOmega[idx] = 6.2831853 * fClick * dt;
+    this.rClickStep[idx] = 2.0 * fClick * dt;
     this.rClickEnv[idx] = amp * (0.45 + 0.45 * rainIntensity);
     this.rClickDecay[idx] = Math.exp(-betaClick * dt);
   }
@@ -331,8 +331,8 @@ export class LittoralLiquidProcessor extends AudioWorkletProcessor {
         (1.05 - intensity * 0.18);
 
       this.dpPhase[idx] = 0;
-      this.dpOmega[idx] = 6.2831853 * Math.min(sampleRate * 0.4, fStart) * dt;
-      this.dpOmegaMul[idx] = Math.pow(riseRatio, 1.0 / Math.max(1, dur * sampleRate));
+      this.dpStep[idx] = 2.0 * Math.min(sampleRate * 0.4, fStart) * dt;
+      this.dpStepMul[idx] = Math.pow(riseRatio, 1.0 / Math.max(1, dur * sampleRate));
       this.dpEnv[idx] = peak;
       this.dpDecay[idx] = expDecayCoeff(dur * 0.28, sampleRate);
 
@@ -386,7 +386,7 @@ export class LittoralLiquidProcessor extends AudioWorkletProcessor {
 
     const n = outFoam && outFoam[0] ? outFoam[0].length : 128;
     const dt = 1.0 / sampleRate;
-    const twoPiDt = 6.28318530718 * dt;
+    const twoDt = 2.0 * dt;
     const gateRate = dt / 0.04;
 
     const foamTarget = parameters.foamEnabled[0] > 0.5 ? 1 : 0;
@@ -446,6 +446,51 @@ export class LittoralLiquidProcessor extends AudioWorkletProcessor {
       this.dpActive.fill(0);
       this.dropPoolCleared = true;
     }
+
+    // Hoist hot typed arrays into locals to eliminate repeated property lookups inside the 128-sample loop
+    const wActive = this.wActive;
+    const wPhase = this.wPhase;
+    const wF0 = this.wF0;
+    const wD = this.wD;
+    const wXi = this.wXi;
+    const wT = this.wT;
+    const wEnv = this.wEnv;
+    const wDecay = this.wDecay;
+    const wGainL = this.wGainL;
+    const wGainR = this.wGainR;
+
+    const rActive = this.rActive;
+    const rPhase = this.rPhase;
+    const rF0 = this.rF0;
+    const rD = this.rD;
+    const rXi = this.rXi;
+    const rT = this.rT;
+    const rEnv = this.rEnv;
+    const rDecay = this.rDecay;
+    const rGainL = this.rGainL;
+    const rGainR = this.rGainR;
+    const rClickPhase = this.rClickPhase;
+    const rClickStep = this.rClickStep;
+    const rClickEnv = this.rClickEnv;
+    const rClickDecay = this.rClickDecay;
+
+    const dpActive = this.dpActive;
+    const dpMode = this.dpMode;
+    const dpEnv = this.dpEnv;
+    const dpDecay = this.dpDecay;
+    const dpGainL = this.dpGainL;
+    const dpGainR = this.dpGainR;
+    const dpPhase = this.dpPhase;
+    const dpStep = this.dpStep;
+    const dpStepMul = this.dpStepMul;
+    const dpClickEnv = this.dpClickEnv;
+    const dpClickDecay = this.dpClickDecay;
+    const dpIc1 = this.dpIc1;
+    const dpIc2 = this.dpIc2;
+    const dpA1 = this.dpA1;
+    const dpA2 = this.dpA2;
+    const dpA3 = this.dpA3;
+    const dpK = this.dpK;
 
     for (let i = 0; i < n; i++) {
       if (foamTarget > this.foamGate) this.foamGate = Math.min(1, this.foamGate + gateRate);
@@ -603,21 +648,29 @@ export class LittoralLiquidProcessor extends AudioWorkletProcessor {
         }
         let sumWL = 0;
         let sumWR = 0;
-        for (let v = 0; v < this.wavePoolSize; v++) {
-          if (!this.wActive[v]) continue;
-          const f0 = this.wF0[v];
-          const t = this.wT[v];
-          const fInst = f0 * Math.min(1.4142, 1.0 + this.wXi[v] * this.wD[v] * t);
-          this.wPhase[v] += twoPiDt * fInst;
-          this.wT[v] = t + dt;
-          const attack = t < 0.0018 ? t / 0.0018 : 1.0;
-          const env = this.wEnv[v];
-          const s = Math.sin(this.wPhase[v]) * env * attack;
-          sumWL += s * this.wGainL[v];
-          sumWR += s * this.wGainR[v];
-          const nextEnv = env * this.wDecay[v];
-          this.wEnv[v] = nextEnv;
-          if (nextEnv < 0.0004) this.wActive[v] = 0;
+        if (!this.wavePoolCleared) {
+          let anyWave = false;
+          for (let v = 0; v < this.wavePoolSize; v++) {
+            if (!wActive[v]) continue;
+            anyWave = true;
+            const f0 = wF0[v];
+            const t = wT[v];
+            const rise = 1.0 + wXi[v] * wD[v] * t;
+            const fInst = f0 * (rise < 1.4142 ? rise : 1.4142);
+            let ph = wPhase[v] + twoDt * fInst;
+            if (ph >= 1.0) ph -= 2.0;
+            wPhase[v] = ph;
+            wT[v] = t + dt;
+            const attack = t < 0.0018 ? t * 555.5555556 : 1.0;
+            const env = wEnv[v];
+            const s = fastSinHalfTurn(ph) * env * attack;
+            sumWL += s * wGainL[v];
+            sumWR += s * wGainR[v];
+            const nextEnv = env * wDecay[v];
+            wEnv[v] = nextEnv;
+            if (nextEnv < 0.0004) wActive[v] = 0;
+          }
+          if (!anyWave) this.wavePoolCleared = true;
         }
         if (wbL) wbL[i] = sumWL * waveBubGain;
         if (wbR) wbR[i] = sumWR * waveBubGain;
@@ -635,29 +688,39 @@ export class LittoralLiquidProcessor extends AudioWorkletProcessor {
           if (rainBubProb > 0 && this.randE() < rainBubProb) {
             this.spawnRainBubble(dt, rainIntensity, windSuppress);
           }
-          for (let v = 0; v < this.rainPoolSize; v++) {
-            if (!this.rActive[v]) continue;
-            const f0 = this.rF0[v];
-            const t = this.rT[v];
-            const fInst = f0 * Math.min(1.4142, 1.0 + this.rXi[v] * this.rD[v] * t);
-            this.rPhase[v] += twoPiDt * fInst;
-            this.rT[v] = t + dt;
-            const attack = t < 0.0012 ? t / 0.0012 : 1.0;
-            const env = this.rEnv[v];
-            let s = Math.sin(this.rPhase[v]) * env * attack;
+          if (!this.rainPoolCleared) {
+            let anyRainBub = false;
+            for (let v = 0; v < this.rainPoolSize; v++) {
+              if (!rActive[v]) continue;
+              anyRainBub = true;
+              const f0 = rF0[v];
+              const t = rT[v];
+              const rise = 1.0 + rXi[v] * rD[v] * t;
+              const fInst = f0 * (rise < 1.4142 ? rise : 1.4142);
+              let ph = rPhase[v] + twoDt * fInst;
+              if (ph >= 1.0) ph -= 2.0;
+              rPhase[v] = ph;
+              rT[v] = t + dt;
+              const attack = t < 0.0012 ? t * 833.3333333 : 1.0;
+              const env = rEnv[v];
+              let s = fastSinHalfTurn(ph) * env * attack;
 
-            const cEnv = this.rClickEnv[v];
-            if (cEnv > 0.0005) {
-              this.rClickPhase[v] += this.rClickOmega[v];
-              s += Math.sin(this.rClickPhase[v]) * cEnv;
-              this.rClickEnv[v] = cEnv * this.rClickDecay[v];
+              const cEnv = rClickEnv[v];
+              if (cEnv > 0.0005) {
+                let cPh = rClickPhase[v] + rClickStep[v];
+                if (cPh >= 1.0) cPh -= 2.0;
+                rClickPhase[v] = cPh;
+                s += fastSinHalfTurn(cPh) * cEnv;
+                rClickEnv[v] = cEnv * rClickDecay[v];
+              }
+
+              sumRL += s * rGainL[v];
+              sumRR += s * rGainR[v];
+              const nextEnv = env * rDecay[v];
+              rEnv[v] = nextEnv;
+              if (nextEnv < 0.0004 && cEnv < 0.0005) rActive[v] = 0;
             }
-
-            sumRL += s * this.rGainL[v];
-            sumRR += s * this.rGainR[v];
-            const nextEnv = env * this.rDecay[v];
-            this.rEnv[v] = nextEnv;
-            if (nextEnv < 0.0004 && cEnv < 0.0005) this.rActive[v] = 0;
+            if (!anyRainBub) this.rainPoolCleared = true;
           }
           sumRL *= rainBubGain;
           sumRR *= rainBubGain;
@@ -669,40 +732,48 @@ export class LittoralLiquidProcessor extends AudioWorkletProcessor {
         if (!this.dropPoolCleared) {
           let anyDrop = false;
           for (let v = 0; v < this.dropPoolSize; v++) {
-            if (!this.dpActive[v]) continue;
+            if (!dpActive[v]) continue;
             anyDrop = true;
-            const env = this.dpEnv[v];
+            const env = dpEnv[v];
             let s = 0;
-            if (this.dpMode[v] === 1) {
-              this.dpPhase[v] += this.dpOmega[v];
-              this.dpOmega[v] *= this.dpOmegaMul[v];
-              s = Math.sin(this.dpPhase[v]) * env;
+            if (dpMode[v] === 1) {
+              const step = dpStep[v];
+              let ph = dpPhase[v] + step;
+              if (ph >= 1.0) ph -= 2.0;
+              dpPhase[v] = ph;
+              const nextStep = step * dpStepMul[v];
+              dpStep[v] = nextStep < 0.92 ? nextStep : 0.92;
+              s = fastSinHalfTurn(ph) * env;
 
-              const cEnv = this.dpClickEnv[v];
+              const cEnv = dpClickEnv[v];
               if (cEnv > 0.0004) {
                 const noise = (this.randE() * 2.0 - 1.0) * cEnv;
-                const v3 = noise - this.dpIc2[v];
-                const v1 = this.dpA1[v] * this.dpIc1[v] + this.dpA2[v] * v3;
-                const v2 = this.dpIc2[v] + this.dpA2[v] * this.dpIc1[v] + this.dpA3[v] * v3;
-                this.dpIc1[v] = 2.0 * v1 - this.dpIc1[v];
-                this.dpIc2[v] = 2.0 * v2 - this.dpIc2[v];
-                s += this.dpK[v] * v1;
-                this.dpClickEnv[v] = cEnv * this.dpClickDecay[v];
+                const ic1 = dpIc1[v];
+                const ic2 = dpIc2[v];
+                const v3 = noise - ic2;
+                const v1 = dpA1[v] * ic1 + dpA2[v] * v3;
+                const v2 = ic2 + dpA2[v] * ic1 + dpA3[v] * v3;
+                dpIc1[v] = 2.0 * v1 - ic1;
+                dpIc2[v] = 2.0 * v2 - ic2;
+                s += dpK[v] * v1;
+                dpClickEnv[v] = cEnv * dpClickDecay[v];
               }
             } else {
               const noise = (this.randE() * 2.0 - 1.0) * env;
-              const v3 = noise - this.dpIc2[v];
-              const v1 = this.dpA1[v] * this.dpIc1[v] + this.dpA2[v] * v3;
-              const v2 = this.dpIc2[v] + this.dpA2[v] * this.dpIc1[v] + this.dpA3[v] * v3;
-              this.dpIc1[v] = 2.0 * v1 - this.dpIc1[v];
-              this.dpIc2[v] = 2.0 * v2 - this.dpIc2[v];
-              s = this.dpK[v] * v1;
+              const ic1 = dpIc1[v];
+              const ic2 = dpIc2[v];
+              const v3 = noise - ic2;
+              const v1 = dpA1[v] * ic1 + dpA2[v] * v3;
+              const v2 = ic2 + dpA2[v] * ic1 + dpA3[v] * v3;
+              dpIc1[v] = 2.0 * v1 - ic1;
+              dpIc2[v] = 2.0 * v2 - ic2;
+              s = dpK[v] * v1;
             }
-            sumRL += s * this.dpGainL[v];
-            sumRR += s * this.dpGainR[v];
-            const nextEnv = env * this.dpDecay[v];
-            this.dpEnv[v] = nextEnv;
-            if (nextEnv < 0.0003 && this.dpClickEnv[v] < 0.0004) this.dpActive[v] = 0;
+            sumRL += s * dpGainL[v];
+            sumRR += s * dpGainR[v];
+            const nextEnv = env * dpDecay[v];
+            dpEnv[v] = nextEnv;
+            if (nextEnv < 0.0003 && dpClickEnv[v] < 0.0004) dpActive[v] = 0;
           }
           if (!anyDrop) this.dropPoolCleared = true;
         }

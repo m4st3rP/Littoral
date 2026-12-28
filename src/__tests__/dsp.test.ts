@@ -5,6 +5,9 @@ import {
   createHalfWaveRectCurve,
   crossfadeLoopEdges,
   expDecayCoeff,
+  fastCosHalfTurn,
+  fastSinHalfTurn,
+  fastTanh,
   onePoleAlpha,
   strouhalNumber,
 } from '../audio/dspMath';
@@ -113,5 +116,37 @@ describe('physical DSP math helpers', () => {
       expect(curve[i]).toBeGreaterThanOrEqual(0);
       expect(curve[i]).toBeLessThanOrEqual(1);
     }
+  });
+
+  it('approximates tanh, sin, and cos accurately and monotonically within DSP tolerances', () => {
+    // fastTanh: C1-continuous, odd, strictly bounded in [-1, 1], max error < 0.005
+    let maxTanhErr = 0;
+    let prev = -2;
+    for (let i = -400; i <= 400; i++) {
+      const x = i / 100;
+      const approx = fastTanh(x);
+      const exact = Math.tanh(x);
+      expect(approx).toBeGreaterThanOrEqual(-1);
+      expect(approx).toBeLessThanOrEqual(1);
+      expect(approx).toBeGreaterThanOrEqual(prev - 1e-12);
+      prev = approx;
+      maxTanhErr = Math.max(maxTanhErr, Math.abs(approx - exact));
+    }
+    expect(maxTanhErr).toBeLessThan(0.005);
+    expect(fastTanh(0)).toBe(0);
+    expect(fastTanh(100)).toBe(1);
+    expect(fastTanh(-100)).toBe(-1);
+
+    // fastSinHalfTurn & fastCosHalfTurn over [-1, 1] half-turns ([-pi, pi] rad): max error < 0.0012
+    let maxSinErr = 0;
+    let maxCosErr = 0;
+    for (let i = -200; i <= 200; i++) {
+      const u = i / 200;
+      const rad = u * Math.PI;
+      maxSinErr = Math.max(maxSinErr, Math.abs(fastSinHalfTurn(u) - Math.sin(rad)));
+      maxCosErr = Math.max(maxCosErr, Math.abs(fastCosHalfTurn(u) - Math.cos(rad)));
+    }
+    expect(maxSinErr).toBeLessThan(0.0012);
+    expect(maxCosErr).toBeLessThan(0.0012);
   });
 });

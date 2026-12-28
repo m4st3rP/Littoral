@@ -50,6 +50,37 @@ export function computeModePoleRadius(t60Seconds: number, sr: number, dampingMul
 }
 
 /**
+ * Padé (5,4) rational tanh approximation clamped to [-1, 1].
+ * Strictly monotonic and odd with max absolute error < 0.002 across the real line
+ * (< 0.00003 for |x| <= 2), avoiding transcendental Math.tanh in audio loops.
+ */
+export function fastTanh(x: number): number {
+  if (x <= -4.0) return -1.0;
+  if (x >= 4.0) return 1.0;
+  const x2 = x * x;
+  const r = (x * (945.0 + x2 * (105.0 + x2))) / (945.0 + x2 * (420.0 + 15.0 * x2));
+  return r > 1.0 ? 1.0 : r < -1.0 ? -1.0 : r;
+}
+
+/**
+ * Refined parabolic sine on normalized half-turn phase u in [-1, 1] (representing [-pi, pi] rad).
+ * Max error ~0.0011 (~-59 dB THD), zero trig calls, ideal for short bubble/modulation oscillators.
+ */
+export function fastSinHalfTurn(u: number): number {
+  const y = 4.0 * u * (1.0 - Math.abs(u));
+  return y * (0.775 + 0.225 * Math.abs(y));
+}
+
+/**
+ * Refined parabolic cosine on normalized half-turn phase u in [-1, 1] (representing [-pi, pi] rad).
+ */
+export function fastCosHalfTurn(u: number): number {
+  let v = u + 0.5;
+  if (v >= 1.0) v -= 2.0;
+  return fastSinHalfTurn(v);
+}
+
+/**
  * Equal-power cosine/sine crossfade of loop boundaries to eliminate clicks in looping noise buffers.
  */
 export function crossfadeLoopEdges(data: Float32Array, fadeSamples: number): void {

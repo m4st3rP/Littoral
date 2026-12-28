@@ -1,4 +1,11 @@
-import {computeModePoleRadius, expDecayCoeff, onePoleAlpha, strouhalNumber} from '../dspMath';
+import {
+  computeModePoleRadius,
+  expDecayCoeff,
+  fastCosHalfTurn,
+  fastTanh,
+  onePoleAlpha,
+  strouhalNumber,
+} from '../dspMath';
 import {ACTORS_WORKLET_PARAM_DESCRIPTORS} from '../workletParams';
 
 interface SvfState {
@@ -130,6 +137,7 @@ export class LittoralActorsProcessor extends AudioWorkletProcessor {
   private bellGate = 0;
   private birdGate = 0;
   private bellStateResetDone = true;
+  private bellModeActive = false;
 
   // Wind state
   private ouSynoptic = 0;
@@ -177,7 +185,8 @@ export class LittoralActorsProcessor extends AudioWorkletProcessor {
   private readonly cAmpPrevW = new Float32Array(3);
   private readonly cDtState = new Float32Array(3);
   private readonly cDtPrevW = new Float32Array(3);
-  private readonly cModPhase = new Float32Array([0, 2.1, 4.3]);
+  // Normalized half-turn phases in [-1, 1) for fastCosHalfTurn amplitude modulation
+  private readonly cModPhase = new Float32Array([0, 0.67, -0.63]);
   private readonly cPulseRem = new Int32Array(3);
   private readonly cPulseLen = new Int32Array([1, 1, 1]);
   private readonly cPulseAmp = new Float32Array(3);
@@ -591,10 +600,13 @@ export class LittoralActorsProcessor extends AudioWorkletProcessor {
   private resetBellResonators(): void {
     this.mS1.fill(0);
     this.mS2.fill(0);
+    this.bellAirLp.ic1 = 0;
+    this.bellAirLp.ic2 = 0;
     this.impIdx = 0;
     this.impLen = 0;
     this.clankRem = 0;
     this.bellChokeSamples = 0;
+    this.bellModeActive = false;
     this.bellStateResetDone = true;
   }
 
@@ -635,6 +647,7 @@ export class LittoralActorsProcessor extends AudioWorkletProcessor {
       this.retuneBell(variant);
     }
     this.bellStateResetDone = false;
+    this.bellModeActive = true;
     const vNorm = Math.max(0.12, Math.min(1.0, velocity / 0.42));
     const widthSec = 0.00028 + Math.pow(1.0 - vNorm, 1.3) * 0.00095;
     this.impLen = Math.max(10, Math.round(widthSec * sampleRate));
@@ -919,10 +932,16 @@ export class LittoralActorsProcessor extends AudioWorkletProcessor {
     const g2 = v.gamma2;
     const substeps = Math.max(3, Math.ceil((Math.max(g1, g2) * dt) / 0.12));
     const h = dt / substeps;
+    const halfH = 0.5 * h;
+    const h6 = h / 6.0;
     const g1Sq = g1 * g1;
     const g2Sq = g2 * g2;
-    const eps = v.eps;
+    const epsG1Sq = v.eps * g1Sq;
+    const epsG2Sq = v.eps * g2Sq;
     const alpha = v.alpha;
+    const trachBuf = v.trachBuf;
+    const dopBuf = v.dopBuf;
+    const trachLpAlpha = this.trachLpAlpha;
 
     let beta = beta0;
     let delaySamp = delay0;
@@ -940,10 +959,10 @@ export class LittoralActorsProcessor extends AudioWorkletProcessor {
         } else {
           const env =
             u < 0.08
-              ? u / 0.08
+              ? u * 12.5
               : u < 0.72
-                ? 1.0 - 0.14 * ((u - 0.08) / 0.64)
-                : Math.pow(Math.max(0, (1.0 - u) / 0.28), 1.45);
+                ? 1.0 - 0.21875 * (u - 0.08)
+                : Math.pow(Math.max(0, (1.0 - u) * 3.5714286), 1.45);
 
           let x1 = v.x1;
           let y1 = v.y1;
@@ -951,66 +970,70 @@ export class LittoralActorsProcessor extends AudioWorkletProcessor {
           let y2 = v.y2;
 
           for (let s = 0; s < substeps; s++) {
+            const x1Sq = x1 * x1;
+            const x2Sq = x2 * x2;
             const dx1_1 = y1;
             const dy1_1 =
-              (alpha + beta * x1 + x1 * x1 - x1 * x1 * x1) * g1Sq -
-              (x1 * x1 + x1) * g1 * y1 +
-              eps * g1Sq * x2;
+              (alpha + x1 * (beta + x1 - x1Sq)) * g1Sq - (x1Sq + x1) * g1 * y1 + epsG1Sq * x2;
             const dx2_1 = y2;
             const dy2_1 =
-              (alpha + beta * x2 + x2 * x2 - x2 * x2 * x2) * g2Sq -
-              (x2 * x2 + x2) * g2 * y2 +
-              eps * g2Sq * x1;
+              (alpha + x2 * (beta + x2 - x2Sq)) * g2Sq - (x2Sq + x2) * g2 * y2 + epsG2Sq * x1;
 
-            const tx1_2 = x1 + 0.5 * h * dx1_1;
-            const ty1_2 = y1 + 0.5 * h * dy1_1;
-            const tx2_2 = x2 + 0.5 * h * dx2_1;
-            const ty2_2 = y2 + 0.5 * h * dy2_1;
+            const tx1_2 = x1 + halfH * dx1_1;
+            const ty1_2 = y1 + halfH * dy1_1;
+            const tx2_2 = x2 + halfH * dx2_1;
+            const ty2_2 = y2 + halfH * dy2_1;
+            const tx1_2Sq = tx1_2 * tx1_2;
+            const tx2_2Sq = tx2_2 * tx2_2;
             const dx1_2 = ty1_2;
             const dy1_2 =
-              (alpha + beta * tx1_2 + tx1_2 * tx1_2 - tx1_2 * tx1_2 * tx1_2) * g1Sq -
-              (tx1_2 * tx1_2 + tx1_2) * g1 * ty1_2 +
-              eps * g1Sq * tx2_2;
+              (alpha + tx1_2 * (beta + tx1_2 - tx1_2Sq)) * g1Sq -
+              (tx1_2Sq + tx1_2) * g1 * ty1_2 +
+              epsG1Sq * tx2_2;
             const dx2_2 = ty2_2;
             const dy2_2 =
-              (alpha + beta * tx2_2 + tx2_2 * tx2_2 - tx2_2 * tx2_2 * tx2_2) * g2Sq -
-              (tx2_2 * tx2_2 + tx2_2) * g2 * ty2_2 +
-              eps * g2Sq * tx1_2;
+              (alpha + tx2_2 * (beta + tx2_2 - tx2_2Sq)) * g2Sq -
+              (tx2_2Sq + tx2_2) * g2 * ty2_2 +
+              epsG2Sq * tx1_2;
 
-            const tx1_3 = x1 + 0.5 * h * dx1_2;
-            const ty1_3 = y1 + 0.5 * h * dy1_2;
-            const tx2_3 = x2 + 0.5 * h * dx2_2;
-            const ty2_3 = y2 + 0.5 * h * dy2_2;
+            const tx1_3 = x1 + halfH * dx1_2;
+            const ty1_3 = y1 + halfH * dy1_2;
+            const tx2_3 = x2 + halfH * dx2_2;
+            const ty2_3 = y2 + halfH * dy2_2;
+            const tx1_3Sq = tx1_3 * tx1_3;
+            const tx2_3Sq = tx2_3 * tx2_3;
             const dx1_3 = ty1_3;
             const dy1_3 =
-              (alpha + beta * tx1_3 + tx1_3 * tx1_3 - tx1_3 * tx1_3 * tx1_3) * g1Sq -
-              (tx1_3 * tx1_3 + tx1_3) * g1 * ty1_3 +
-              eps * g1Sq * tx2_3;
+              (alpha + tx1_3 * (beta + tx1_3 - tx1_3Sq)) * g1Sq -
+              (tx1_3Sq + tx1_3) * g1 * ty1_3 +
+              epsG1Sq * tx2_3;
             const dx2_3 = ty2_3;
             const dy2_3 =
-              (alpha + beta * tx2_3 + tx2_3 * tx2_3 - tx2_3 * tx2_3 * tx2_3) * g2Sq -
-              (tx2_3 * tx2_3 + tx2_3) * g2 * ty2_3 +
-              eps * g2Sq * tx1_3;
+              (alpha + tx2_3 * (beta + tx2_3 - tx2_3Sq)) * g2Sq -
+              (tx2_3Sq + tx2_3) * g2 * ty2_3 +
+              epsG2Sq * tx1_3;
 
             const tx1_4 = x1 + h * dx1_3;
             const ty1_4 = y1 + h * dy1_3;
             const tx2_4 = x2 + h * dx2_3;
             const ty2_4 = y2 + h * dy2_3;
+            const tx1_4Sq = tx1_4 * tx1_4;
+            const tx2_4Sq = tx2_4 * tx2_4;
             const dx1_4 = ty1_4;
             const dy1_4 =
-              (alpha + beta * tx1_4 + tx1_4 * tx1_4 - tx1_4 * tx1_4 * tx1_4) * g1Sq -
-              (tx1_4 * tx1_4 + tx1_4) * g1 * ty1_4 +
-              eps * g1Sq * tx2_4;
+              (alpha + tx1_4 * (beta + tx1_4 - tx1_4Sq)) * g1Sq -
+              (tx1_4Sq + tx1_4) * g1 * ty1_4 +
+              epsG1Sq * tx2_4;
             const dx2_4 = ty2_4;
             const dy2_4 =
-              (alpha + beta * tx2_4 + tx2_4 * tx2_4 - tx2_4 * tx2_4 * tx2_4) * g2Sq -
-              (tx2_4 * tx2_4 + tx2_4) * g2 * ty2_4 +
-              eps * g2Sq * tx1_4;
+              (alpha + tx2_4 * (beta + tx2_4 - tx2_4Sq)) * g2Sq -
+              (tx2_4Sq + tx2_4) * g2 * ty2_4 +
+              epsG2Sq * tx1_4;
 
-            x1 += (h / 6.0) * (dx1_1 + 2.0 * dx1_2 + 2.0 * dx1_3 + dx1_4);
-            y1 += (h / 6.0) * (dy1_1 + 2.0 * dy1_2 + 2.0 * dy1_3 + dy1_4);
-            x2 += (h / 6.0) * (dx2_1 + 2.0 * dx2_2 + 2.0 * dx2_3 + dx2_4);
-            y2 += (h / 6.0) * (dy2_1 + 2.0 * dy2_2 + 2.0 * dy2_3 + dy2_4);
+            x1 += h6 * (dx1_1 + 2.0 * (dx1_2 + dx1_3) + dx1_4);
+            y1 += h6 * (dy1_1 + 2.0 * (dy1_2 + dy1_3) + dy1_4);
+            x2 += h6 * (dx2_1 + 2.0 * (dx2_2 + dx2_3) + dx2_4);
+            y2 += h6 * (dy2_1 + 2.0 * (dy2_2 + dy2_3) + dy2_4);
           }
 
           if (!Number.isFinite(x1) || Math.abs(x1) > 3.0) {
@@ -1030,12 +1053,12 @@ export class LittoralActorsProcessor extends AudioWorkletProcessor {
           const uSrc = (x1 + 0.55 * x2 + v.eta * x1 * x2) * 0.48 + breath;
 
           const rdIdx = (v.trachWr - v.trachDelay + 256) & 255;
-          const reflected = v.trachBuf[rdIdx];
-          v.trachLp += this.trachLpAlpha * (reflected - v.trachLp);
+          const reflected = trachBuf[rdIdx];
+          v.trachLp += trachLpAlpha * (reflected - v.trachLp);
           const piVal = uSrc - v.trachRefl * v.trachLp;
-          v.trachBuf[v.trachWr] = piVal;
+          trachBuf[v.trachWr] = piVal;
           const halfIdx = (v.trachWr - (v.trachDelay >> 1) + 256) & 255;
-          const ptVal = (1.0 - v.trachRefl) * v.trachBuf[halfIdx];
+          const ptVal = (1.0 - v.trachRefl) * trachBuf[halfIdx];
           v.trachWr = (v.trachWr + 1) & 255;
 
           const oecOut = this.stepSvfBP(v.oecSvf, ptVal) * 0.72 + ptVal * 0.42;
@@ -1046,7 +1069,7 @@ export class LittoralActorsProcessor extends AudioWorkletProcessor {
       }
 
       // Feed Doppler line (either drySig or 0 during tail drain)
-      v.dopBuf[v.dopWr] = drySig;
+      dopBuf[v.dopWr] = drySig;
       v.lastDelaySamp = delaySamp;
       v.lastAtten = atten;
       const dopOut = this.readHermiteDoppler(v, delaySamp) * atten * gate;
@@ -1155,10 +1178,10 @@ export class LittoralActorsProcessor extends AudioWorkletProcessor {
         this.renderBirdVoiceBlock(bv, n, dt, sL, sR, birdGateStart, birdGateStep);
       }
       if (sL) {
-        for (let i = 0; i < n; i++) sL[i] = Math.tanh(sL[i]);
+        for (let i = 0; i < n; i++) sL[i] = fastTanh(sL[i]);
       }
       if (sR) {
-        for (let i = 0; i < n; i++) sR[i] = Math.tanh(sR[i]);
+        for (let i = 0; i < n; i++) sR[i] = fastTanh(sR[i]);
       }
     } else if (birdsTarget < 0.5) {
       for (let v = 0; v < this.birdPoolSize; v++) {
@@ -1170,6 +1193,32 @@ export class LittoralActorsProcessor extends AudioWorkletProcessor {
         }
       }
     }
+
+    // Hoist bell modal arrays and check if ringing bell has decayed below -120 dB so modes can sleep
+    const mS1 = this.mS1;
+    const mS2 = this.mS2;
+    const mCos = this.mCos;
+    const mSin = this.mSin;
+    const mR = this.mR;
+    const mRChoke = this.mRChoke;
+    const mG = this.mG;
+    const mTapW = this.mTapW;
+    const nModes = this.nModes;
+    if (this.bellModeActive && this.impIdx >= this.impLen && this.clankRem <= 0) {
+      let maxEnergy = Math.abs(this.bellAirLp.ic1) + Math.abs(this.bellAirLp.ic2);
+      for (let m = 0; m < nModes; m++) {
+        const e = Math.abs(mS1[m]) + Math.abs(mS2[m]);
+        if (e > maxEnergy) maxEnergy = e;
+      }
+      if (maxEnergy < 1e-6) {
+        mS1.fill(0);
+        mS2.fill(0);
+        this.bellAirLp.ic1 = 0;
+        this.bellAirLp.ic2 = 0;
+        this.bellModeActive = false;
+      }
+    }
+    const twoDt = 2.0 * dt;
 
     for (let i = 0; i < n; i++) {
       // Smooth per-sample anti-click gates
@@ -1263,8 +1312,8 @@ export class LittoralActorsProcessor extends AudioWorkletProcessor {
           tblR = (tr + this.stepSvfBP(this.tblPkR, tr) * 0.75) * this.wTblGain * 0.48;
         }
 
-        if (wL) wL[i] = Math.tanh(ambL + wireL + cavL + folL + tblL) * this.windGate;
-        if (wR) wR[i] = Math.tanh(ambR + wireR + cavR + folR + tblR) * this.windGate;
+        if (wL) wL[i] = fastTanh(ambL + wireL + cavL + folL + tblL) * this.windGate;
+        if (wR) wR[i] = fastTanh(ambR + wireR + cavR + folR + tblR) * this.windGate;
       } else {
         if (wL) wL[i] = 0;
         if (wR) wR[i] = 0;
@@ -1315,18 +1364,20 @@ export class LittoralActorsProcessor extends AudioWorkletProcessor {
           let force = 0;
           if (this.cPulseRem[k] > 0) {
             const pU = 1.0 - this.cPulseRem[k] / this.cPulseLen[k];
+            const pPhase = pU * 2.0 - 1.0; // maps [0, 1] -> [-1, 1] half-turns; cos(2pi*pU) = -cos(pi*pPhase)
             force =
               this.cPulseAmp[k] *
               0.5 *
-              (1.0 - Math.cos(6.2831853 * pU)) *
+              (1.0 + fastCosHalfTurn(pPhase)) *
               (this.randE() < 0.5 ? 1.0 : -1.0);
             this.cPulseRem[k]--;
           }
 
           const vm = (3.0 * Math.max(0.06, this.gVel)) / Math.max(0.18, this.gSizes[k]);
-          this.cModPhase[k] += 6.2831853 * vm * dt;
-          if (this.cModPhase[k] > 6.2831853) this.cModPhase[k] -= 6.2831853;
-          const am = 1.0 + mDepth * Math.cos(this.cModPhase[k]);
+          let mPh = this.cModPhase[k] + twoDt * vm;
+          if (mPh >= 1.0) mPh -= 2.0;
+          this.cModPhase[k] = mPh;
+          const am = 1.0 + mDepth * fastCosHalfTurn(mPh);
 
           const stoneSig =
             (this.stepSvfBP(this.cResA[k], force) * 0.72 +
@@ -1369,48 +1420,69 @@ export class LittoralActorsProcessor extends AudioWorkletProcessor {
             this.gActiveGain *
             1.15 +
           percOutR;
-        if (gL) gL[i] = Math.tanh(outGL) * this.gravGate;
-        if (gR) gR[i] = Math.tanh(outGR) * this.gravGate;
+        if (gL) gL[i] = fastTanh(outGL) * this.gravGate;
+        if (gR) gR[i] = fastTanh(outGR) * this.gravGate;
       } else {
         if (gL) gL[i] = 0;
         if (gR) gR[i] = 0;
       }
 
-      // Output 2: Cast-Bronze Harbor Bell Buoy
+      // Output 2: Cast-Bronze Harbor Bell Buoy (sleeps at ~0 CPU between strikes once decayed < -120 dB)
       if (bellActive) {
-        let xImp = 0;
-        if (this.impIdx < this.impLen) {
-          xImp = Math.sin((Math.PI * (this.impIdx + 0.5)) / this.impLen) * this.impAmp;
-          this.impIdx++;
+        if (this.bellModeActive) {
+          let xImp = 0;
+          if (this.impIdx < this.impLen) {
+            xImp = Math.sin((Math.PI * (this.impIdx + 0.5)) / this.impLen) * this.impAmp;
+            this.impIdx++;
+          }
+
+          let clank = 0;
+          if (this.clankRem > 0) {
+            clank = this.stepSvfBP(this.clankBp, (this.randE() * 2.0 - 1.0) * this.clankAmp);
+            this.clankRem--;
+            this.clankAmp *= this.clankDecay;
+          }
+
+          const isChoked = this.bellChokeSamples > 0;
+          if (isChoked) this.bellChokeSamples--;
+          const rArr = isChoked ? mRChoke : mR;
+
+          let bellSum = clank;
+          if (xImp !== 0) {
+            for (let m = 0; m < nModes; m++) {
+              const r = rArr[m];
+              const s1 = mS1[m];
+              const s2 = mS2[m];
+              const c = mCos[m];
+              const sn = mSin[m];
+              const ns1 = r * (s1 * c - s2 * sn) + mTapW[m] * xImp;
+              const ns2 = r * (s1 * sn + s2 * c);
+              mS1[m] = ns1;
+              mS2[m] = ns2;
+              bellSum += ns1 * mG[m];
+            }
+          } else {
+            for (let m = 0; m < nModes; m++) {
+              const r = rArr[m];
+              const s1 = mS1[m];
+              const s2 = mS2[m];
+              const c = mCos[m];
+              const sn = mSin[m];
+              const ns1 = r * (s1 * c - s2 * sn);
+              const ns2 = r * (s1 * sn + s2 * c);
+              mS1[m] = ns1;
+              mS2[m] = ns2;
+              bellSum += ns1 * mG[m];
+            }
+          }
+
+          const bellOut = fastTanh(this.stepSvfLP(this.bellAirLp, bellSum) * 1.35) * this.bellGate;
+          if (bL) bL[i] = bellOut * this.bellPanL;
+          if (bR) bR[i] = bellOut * this.bellPanR;
+        } else {
+          if (bL) bL[i] = 0;
+          if (bR) bR[i] = 0;
         }
-
-        let clank = 0;
-        if (this.clankRem > 0) {
-          clank = this.stepSvfBP(this.clankBp, (this.randE() * 2.0 - 1.0) * this.clankAmp);
-          this.clankRem--;
-          this.clankAmp *= this.clankDecay;
-        }
-
-        const isChoked = this.bellChokeSamples > 0;
-        if (isChoked) this.bellChokeSamples--;
-
-        let bellSum = clank;
-        for (let m = 0; m < this.nModes; m++) {
-          const r = isChoked ? this.mRChoke[m] : this.mR[m];
-          const s1 = this.mS1[m];
-          const s2 = this.mS2[m];
-          const c = this.mCos[m];
-          const sn = this.mSin[m];
-          const ns1 = r * (s1 * c - s2 * sn) + this.mTapW[m] * xImp;
-          const ns2 = r * (s1 * sn + s2 * c);
-          this.mS1[m] = ns1;
-          this.mS2[m] = ns2;
-          bellSum += ns1 * this.mG[m];
-        }
-
-        const bellOut = Math.tanh(this.stepSvfLP(this.bellAirLp, bellSum) * 1.35) * this.bellGate;
-        if (bL) bL[i] = bellOut * this.bellPanL;
-        if (bR) bR[i] = bellOut * this.bellPanR;
       } else {
         if (bellTarget < 0.5 && !this.bellStateResetDone) {
           this.resetBellResonators();

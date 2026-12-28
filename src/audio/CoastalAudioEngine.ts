@@ -256,9 +256,14 @@ export class CoastalAudioEngine {
     }
 
     if (!this.isInitialized) {
-      this.buffers = buildAudioBuffers(this.ctx);
       await Promise.all([this.initLiquidWorklet(gen), this.initActorsWorklet(gen)]);
-      if (gen !== this.generation || !this.ctx) return false;
+      if (!this.wantRunning || gen !== this.generation || !this.ctx) {
+        if (this.ctx && this.ctx.state === 'running') {
+          await this.ctx.suspend().catch(() => undefined);
+        }
+        return false;
+      }
+      this.buffers = buildAudioBuffers(this.ctx);
       this.buildGraph();
       this.isInitialized = true;
     }
@@ -502,7 +507,7 @@ export class CoastalAudioEngine {
   }
 
   private async initLiquidWorklet(gen: number): Promise<void> {
-    if (!this.ctx || !this.ctx.audioWorklet) return;
+    if (!this.ctx || !this.ctx.audioWorklet || this.liquidWorklet) return;
     try {
       await this.ctx.audioWorklet.addModule(liquidWorkletUrl);
       if (gen !== this.generation || !this.ctx) return;
@@ -517,7 +522,7 @@ export class CoastalAudioEngine {
   }
 
   private async initActorsWorklet(gen: number): Promise<void> {
-    if (!this.ctx || !this.ctx.audioWorklet) return;
+    if (!this.ctx || !this.ctx.audioWorklet || this.actorsWorklet) return;
     try {
       await this.ctx.audioWorklet.addModule(coastalActorsWorkletUrl);
       if (gen !== this.generation || !this.ctx) return;
