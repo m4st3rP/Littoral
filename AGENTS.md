@@ -33,7 +33,24 @@ Always run `npm test`, `npm run lint`, and `npm run build` after code changes.
 - `src/hooks/` — Persisted state, Ornstein-Uhlenbeck `useWeatherDrift`, `useSleepTimer`, `useAdaptiveTheme`, `useMediaSessionAndWakeLock`, `useIsDesktop`, PWA/online hooks
 - `src/components/` — `CoastalHorizonCanvas`, `LayerMixerRow`, `PresetsPanel`, `SleepTimerPanel`, `AndroidApkPanel`, `ToggleSwitch`, `ErrorBoundary`
 - `src/__tests__/` — Vitest suite covering worklet DSP loops, `CoastalAudioEngine` lifecycle/invariants, presets/persistence recovery, weather drift, Android script patching, and release versioning
+- `docs/research/` — Foundational acoustic synthesis research reports (`Ocean_Waves_and_Rain_Synthesis.md`, `Procedural_Coastal_Soundscape_Synthesis.pdf`, `README.md`) informing all DSP layer designs
 - `scripts/` — `configure-android.mjs` (idempotent Capacitor Android patcher) and `resolve-release-version.mjs`
+
+## Acoustic Research Sources (`docs/research/`)
+
+Every procedural sound layer in Littoral is physically derived from the two research reports checked into `docs/research/` (indexed in `docs/research/README.md`). Consult these documents before refactoring or replacing DSP algorithms so physical realism and artifact-prevention techniques are preserved:
+
+1. **`docs/research/Ocean_Waves_and_Rain_Synthesis.md`** (*Eliminating the "Windy" Artifact: Physically Grounded Synthesis for Ocean Waves and Rain*):
+   - **Ocean Waves:** 6-layer hydro-acoustic wave synthesis (Stokes/bore asymmetry, plunging air-tube organ-pipe resonance, Deane–Stokes Hinze-scale surf wall, Velvet Noise sea foam, ISO 9613-1 air absorption, and van den Doel rising-pitch Minnaert bubbles).
+   - **Coastal Rain & Rain Puddles:** 4-layer physical rain & surface material modeling (Marshall–Palmer drop regimes, Hansen sparse grit noise, dipole impact clicks, rising-pitch Minnaert puddle bubbles, and Farnell modal wood deck resonators).
+2. **`docs/research/Procedural_Coastal_Soundscape_Synthesis.pdf`** (*Real-Time Procedural Synthesis of Coastal and Maritime Soundscapes*):
+   - **Shoreline Wind:** Selfridge piecewise Reynolds–Strouhal vortex shedding (Aeolian rigging wires), constant-peak-gain SVFs, Ornstein–Uhlenbeck multi-timescale gust advection, speed-gated cavity howls, coastal foliage, and uncorrelated TBL buffeting.
+   - **Distant Thunder:** 4-stage 3D tortuous lightning channel synthesis (Few weak-shock broadening + Fineberg–Walters–Reiss 2022 model with a 30 Hz Deepener HPF).
+   - **Seagulls & Birds:** Mindlin RK4 seagull syrinx + open–open tracheal waveguide + Weibull–Hawkes flocking choreography and Doppler flybys.
+   - **Shoreline Gravel:** Swash-locked Conan ARMA rolling shingle, PhISM saltation, and Thorne/Foden modal cobbles.
+   - **Foghorn:** Pneumatic Type F2T diaphone, COLREG Supertyfon, and steam chime with Hirschberg/Gilbert bore steepening and multi-km ISO 9613-1 fog propagation.
+   - **Harbor Bells:** Float32-safe 24-resonator Gold–Rader coupled-form cast-bronze bell buoys with 4-tapper wave-roll ODEs.
+   - **Scene Choreography:** Spectral/spatial anti-fatigue choreography (attention token bucket, thunder/foghorn/gull presence ducking, Dark Velvet Noise reverb).
 
 ## Audio Engine & DSP Invariants
 
