@@ -5,10 +5,25 @@ import path from 'path';
 import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 
+function resolveBasePath(argv: string[]): string {
+  let rawBase = '/';
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg.startsWith('--base=')) {
+      rawBase = arg.slice('--base='.length);
+    } else if (arg === '--base' && i + 1 < argv.length) {
+      rawBase = argv[i + 1];
+      i += 1;
+    }
+  }
+
+  const trimmedBase = rawBase.trim().replace(/^\/+|\/+$/g, '');
+  return trimmedBase ? `/${trimmedBase}/` : '/';
+}
+
 export default defineConfig(() => {
-  const rawBase = (process.env.VITE_BASE_PATH || '/').trim();
-  const trimmedBase = rawBase.replace(/^\/+|\/+$/g, '');
-  const base = trimmedBase ? `/${trimmedBase}/` : '/';
+  const base = resolveBasePath(process.argv);
 
   return {
     base,

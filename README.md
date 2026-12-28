@@ -72,9 +72,13 @@ npm run dev
 | `npm test` | Runs Vitest unit tests (`vitest run`). |
 | `npm run clean` | Removes build artifacts (`dist/`). |
 
-### Environment Variables
+### Subpath Deployments
 
-- `VITE_BASE_PATH` *(optional)* — Sets Vite's public base path (defaults to `/`). Used automatically by the GitHub Pages workflow when deploying to a repository subpath.
+No environment variables are required to run or build Littoral. To build for a subpath (such as GitHub Pages), pass Vite's `--base` flag (defaults to `/`):
+
+```bash
+npm run build -- --base=/your-subpath/
+```
 
 ---
 

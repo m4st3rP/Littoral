@@ -44,9 +44,7 @@ jobs:
           bun run test
 
       - name: Build web app for GitHub Pages
-        env:
-          VITE_BASE_PATH: ${{ steps.pages.outputs.base_path }}/
-        run: bun run build
+        run: bun run vite build --base="${{ steps.pages.outputs.base_path }}/"
 
       - name: Prepare SPA fallback and static dotfiles
         run: |
