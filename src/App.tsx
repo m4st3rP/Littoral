@@ -2,6 +2,7 @@ import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {
   Bookmark,
   Clock,
+  Globe,
   Moon,
   Pause,
   Play,
@@ -37,6 +38,7 @@ import {useMediaSessionAndWakeLock} from './hooks/useMediaSessionAndWakeLock';
 import {usePersistedSoundscape} from './hooks/usePersistedSoundscape';
 import {useSleepTimer} from './hooks/useSleepTimer';
 import {useWeatherDrift} from './hooks/useWeatherDrift';
+import {getLocalizedPresetCopy, getTranslations, useI18n} from './i18n/I18nContext';
 import {CoastalPreset, LayerVariant, MobileTab, SoundLayerId} from './types/soundscape';
 import {getAndroidBridge} from './utils/androidBridge';
 
@@ -47,6 +49,7 @@ function formatShortClock(seconds: number): string {
 }
 
 export default function App() {
+  const {locale, setLocale, t} = useI18n();
   const {
     initial,
     layers,
@@ -122,6 +125,8 @@ export default function App() {
   );
   const weatherBand = getWeatherBand(stormPct);
   const masterIntensityBand = getWeatherBand(effectiveMasterIntensityPct);
+  const weatherBandLabel = t.weather.bands[weatherBand];
+  const masterIntensityBandLabel = t.weather.bands[masterIntensityBand];
 
   const allPresets = useMemo(
     () => [...customPresets, ...BUILT_IN_PRESETS],
@@ -130,8 +135,14 @@ export default function App() {
 
   const activePresetName = useMemo(() => {
     const found = allPresets.find((p) => p.id === activePresetId);
-    return found ? found.name : 'Custom Shoreline';
-  }, [allPresets, activePresetId]);
+    return found ? getLocalizedPresetCopy(t, found).name : t.horizon.customShoreline;
+  }, [allPresets, activePresetId, t]);
+
+  const handleToggleLanguage = useCallback(() => {
+    const nextLocale = locale === 'de' ? 'en' : 'de';
+    setLocale(nextLocale);
+    showToast(getTranslations(nextLocale).toasts.languageSwitched);
+  }, [locale, setLocale, showToast]);
 
   // Sync adaptive sky & OLED Night Mode CSS variables + deduplicated Android bar tint
   useAdaptiveTheme(stormIndex, visuals.nightMode);
@@ -170,15 +181,25 @@ export default function App() {
       return false;
     } catch {
       setIsPlaying(false);
-      showToast('Unable to start audio playback — please tap Play again');
+      showToast(t.toasts.audioStartFailed);
       return false;
     }
-  }, [engine, masterVolume, showToast]);
+  }, [engine, masterVolume, showToast, t]);
 
   const handlePause = useCallback(async () => {
     setIsPlaying(false);
     await engine.pause();
   }, [engine]);
+
+  const sleepTimerMessages = useMemo(
+    () => ({
+      finished: t.toasts.sleepTimerFinished,
+      setForMinutes: t.toasts.sleepTimerSet,
+      extendedByMinutes: t.toasts.sleepTimerExtended,
+      cancelled: t.toasts.sleepTimerCancelled,
+    }),
+    [t],
+  );
 
   const {
     timerTotalSec,
@@ -194,6 +215,7 @@ export default function App() {
     onPausePlayback: handlePause,
     onFadeMultiplierChange: handleFadeMultiplierChange,
     onToast: showToast,
+    messages: sleepTimerMessages,
   });
 
   resumeFadeRef.current = getResumeFadeMultiplier;
@@ -269,8 +291,12 @@ export default function App() {
         return next;
       });
 
-      const label = LAYER_DESCRIPTORS[id].variants[variant]?.label ?? variant.toUpperCase();
-      showToast(`${LAYER_DESCRIPTORS[id].name}: ${label}`);
+      const localizedLayer = t.layers[id];
+      const label =
+        localizedLayer.variants[variant]?.label ??
+        LAYER_DESCRIPTORS[id].variants[variant]?.label ??
+        variant.toUpperCase();
+      showToast(`${localizedLayer.name}: ${label}`);
 
       if (isPlaying && (id === 'thunder' || id === 'birds' || id === 'foghorn' || id === 'bells')) {
         if (auditionTimeoutRef.current !== null) {
@@ -282,7 +308,7 @@ export default function App() {
         }, 80);
       }
     },
-    [engine, isPlaying, setActivePresetId, setLayers, showToast],
+    [engine, isPlaying, setActivePresetId, setLayers, showToast, t],
   );
 
   const handleAuditionLayer = useCallback(
@@ -315,9 +341,9 @@ export default function App() {
         }
         return next;
       });
-      showToast(enabled ? 'Enabled all layers' : 'Disabled all layers');
+      showToast(enabled ? t.toasts.allLayersEnabled : t.toasts.allLayersDisabled);
     },
-    [setActivePresetId, setLayers, showToast],
+    [setActivePresetId, setLayers, showToast, t],
   );
 
   const handleSetAllLevels = useCallback(
@@ -331,9 +357,9 @@ export default function App() {
         }
         return next;
       });
-      showToast(level === 0 ? 'All layer levels minimised (0%)' : 'All layer levels maximised (100%)');
+      showToast(level === 0 ? t.toasts.allLevelsMinimised : t.toasts.allLevelsMaximised);
     },
-    [setActivePresetId, setLayers, showToast],
+    [setActivePresetId, setLayers, showToast, t],
   );
 
   const handleSetAllIntensities = useCallback(
@@ -348,12 +374,10 @@ export default function App() {
         return next;
       });
       showToast(
-        intensity === 0
-          ? 'All layer intensities minimised (0%)'
-          : 'All layer intensities maximised (100%)',
+        intensity === 0 ? t.toasts.allIntensitiesMinimised : t.toasts.allIntensitiesMaximised,
       );
     },
-    [setActivePresetId, setLayers, showToast],
+    [setActivePresetId, setLayers, showToast, t],
   );
 
   const handleSelectPreset = useCallback(
@@ -363,9 +387,10 @@ export default function App() {
       setLayers(cloned);
       setDrift({...preset.drift});
       setActivePresetId(preset.id);
-      showToast(`Loaded ${preset.name}`);
+      const presetName = getLocalizedPresetCopy(t, preset).name;
+      showToast(t.toasts.loadedPreset(presetName));
     },
-    [setActivePresetId, setDrift, setLayers, showToast],
+    [setActivePresetId, setDrift, setLayers, showToast, t],
   );
 
   const handleSaveCustomPreset = useCallback(
@@ -373,7 +398,7 @@ export default function App() {
       const created: CoastalPreset = {
         id: `custom-${Date.now()}`,
         name,
-        description: `Custom ${weatherBand.toLowerCase()} coastal mix.`,
+        description: t.presetsPanel.customMixDescription(weatherBand),
         isBuiltIn: false,
         createdAt: Date.now(),
         layers: cloneMix(layers),
@@ -381,9 +406,9 @@ export default function App() {
       };
       setCustomPresets((prev) => [created, ...prev]);
       setActivePresetId(created.id);
-      showToast(`Saved "${name}"`);
+      showToast(t.toasts.savedPreset(name));
     },
-    [layers, drift, weatherBand, setActivePresetId, setCustomPresets, showToast],
+    [layers, drift, weatherBand, setActivePresetId, setCustomPresets, showToast, t],
   );
 
   const handleDeleteCustomPreset = useCallback(
@@ -392,9 +417,9 @@ export default function App() {
       if (activePresetId === id) {
         setActivePresetId(null);
       }
-      showToast('Deleted custom mix');
+      showToast(t.toasts.deletedCustomMix);
     },
-    [activePresetId, setActivePresetId, setCustomPresets, showToast],
+    [activePresetId, setActivePresetId, setCustomPresets, showToast, t],
   );
 
   const cyclePreset = useCallback(
@@ -415,7 +440,8 @@ export default function App() {
   const {wakeLockSupported, wakeLockActive, primeSilentAudio} = useMediaSessionAndWakeLock({
     isPlaying,
     presetName: activePresetName,
-    weatherLabel: `${weatherBand} Coast`,
+    weatherLabel: t.weather.coastLabels[weatherBand],
+    artistLabel: t.meta.mediaArtist,
     onPlay: () => void handlePlay(),
     onPause: () => void handlePause(),
     onNextPreset: () => cyclePreset(1),
@@ -508,7 +534,7 @@ export default function App() {
 
           {/* Zone 2: Clean single-line text navigation links */}
           <nav
-            aria-label="Primary sections"
+            aria-label={t.nav.primaryAria}
             className="hidden lg:flex items-center gap-7 text-sm font-medium"
             style={{color: 'var(--text-muted)'}}
           >
@@ -518,7 +544,7 @@ export default function App() {
               className="hover:opacity-100 transition-opacity whitespace-nowrap shrink-0 cursor-pointer"
               style={{color: 'var(--text-primary)'}}
             >
-              Sound Deck
+              {t.nav.soundDeck}
             </button>
             <button
               type="button"
@@ -528,7 +554,7 @@ export default function App() {
                 color: desktopUtilityTab === 'presets' ? 'var(--accent)' : 'var(--text-muted)',
               }}
             >
-              Presets
+              {t.nav.presets}
             </button>
             <button
               type="button"
@@ -538,7 +564,7 @@ export default function App() {
                 color: desktopUtilityTab === 'timer' ? 'var(--accent)' : 'var(--text-muted)',
               }}
             >
-              Sleep &amp; Display
+              {t.nav.sleepAndDisplay}
             </button>
             {!isNativeAndroid && (
               <button
@@ -549,18 +575,33 @@ export default function App() {
                   color: desktopUtilityTab === 'android' ? 'var(--accent)' : 'var(--text-muted)',
                 }}
               >
-                Android APK
+                {t.nav.androidApk}
               </button>
             )}
           </nav>
 
-          {/* Zone 3: Persistent Play/Pause primary action + optional PWA install */}
+          {/* Zone 3: Language toggle + optional PWA install + Persistent Play/Pause primary action */}
           <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={handleToggleLanguage}
+              aria-label={t.meta.switchLanguageAria}
+              title={t.meta.switchLanguageAria}
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border px-2.5 py-2 text-xs font-mono-data font-medium transition-colors hover:bg-white/10 whitespace-nowrap shrink-0 cursor-pointer"
+              style={{
+                borderColor: 'var(--border-subtle)',
+                color: 'var(--text-primary)',
+                backgroundColor: 'var(--surface-elevated)',
+              }}
+            >
+              <Globe className="h-3.5 w-3.5" style={{color: 'var(--accent)'}} aria-hidden="true" />
+              <span>{locale.toUpperCase()}</span>
+            </button>
             <PWAInstallButton />
             <button
               type="button"
               onClick={togglePlay}
-              aria-label={isPlaying ? 'Pause coastal soundscape' : 'Play coastal soundscape'}
+              aria-label={isPlaying ? t.nav.pauseSoundscapeAria : t.nav.playSoundscapeAria}
               className="inline-flex min-h-[40px] items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold transition-transform active:scale-[0.98] whitespace-nowrap shrink-0 cursor-pointer"
               style={{
                 backgroundColor: 'var(--accent)',
@@ -570,12 +611,12 @@ export default function App() {
               {isPlaying ? (
                 <>
                   <Pause className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
-                  Pause
+                  {t.nav.pause}
                 </>
               ) : (
                 <>
                   <Play className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
-                  Listen
+                  {t.nav.listen}
                 </>
               )}
             </button>
@@ -613,9 +654,9 @@ export default function App() {
                       className="text-xs font-mono-data truncate"
                       style={{color: 'var(--text-muted)'}}
                     >
-                      {weatherBand} · {stormPct}%
-                      {visuals.nightMode ? ' · Night' : ' · Adaptive'}
-                      {drift.enabled && isPlaying ? ' · Drifting' : ''}
+                      {weatherBandLabel} · {stormPct}%
+                      {visuals.nightMode ? ` · ${t.horizon.modeNight}` : ` · ${t.horizon.modeAdaptive}`}
+                      {drift.enabled && isPlaying ? ` · ${t.horizon.drifting}` : ''}
                     </p>
                     <h1
                       className="font-display text-2xl sm:text-3xl font-medium tracking-tight mt-1 text-balance"
@@ -628,8 +669,12 @@ export default function App() {
                         className="text-xs font-mono-data mt-1"
                         style={{color: 'var(--accent)'}}
                       >
-                        Sleep timer · {formatShortClock(timerRemainingSec)}
-                        {!isPlaying ? ' · Paused' : isFadingOut ? ' · Fading out' : ''}
+                        {t.horizon.sleepTimerLabel} · {formatShortClock(timerRemainingSec)}
+                        {!isPlaying
+                          ? ` · ${t.horizon.paused}`
+                          : isFadingOut
+                            ? ` · ${t.horizon.fadingOut}`
+                            : ''}
                       </p>
                     )}
                   </div>
@@ -638,7 +683,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={togglePlay}
-                    aria-label={isPlaying ? 'Pause coastal soundscape' : 'Play coastal soundscape'}
+                    aria-label={isPlaying ? t.nav.pauseSoundscapeAria : t.nav.playSoundscapeAria}
                     className="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl shadow-lg transition-transform active:scale-95 cursor-pointer"
                     style={{
                       backgroundColor: 'var(--accent)',
@@ -663,7 +708,9 @@ export default function App() {
                     onClick={() => {
                       const nextNight = !visuals.nightMode;
                       setVisuals({nightMode: nextNight});
-                      showToast(nextNight ? 'Night Mode visuals enabled' : 'Adaptive Sky enabled');
+                      showToast(
+                        nextNight ? t.toasts.nightModeEnabled : t.toasts.adaptiveSkyEnabled,
+                      );
                     }}
                     aria-pressed={visuals.nightMode}
                     className="flex min-h-[44px] items-center justify-center gap-2 rounded-xl border px-3 text-xs font-medium transition-colors whitespace-nowrap cursor-pointer"
@@ -680,7 +727,7 @@ export default function App() {
                     ) : (
                       <Sun className="h-4 w-4 shrink-0" aria-hidden="true" />
                     )}
-                    <span>{visuals.nightMode ? 'Night Mode' : 'Adaptive Sky'}</span>
+                    <span>{visuals.nightMode ? t.horizon.nightMode : t.horizon.adaptiveSky}</span>
                   </button>
 
                   <button
@@ -689,7 +736,7 @@ export default function App() {
                       const nextDrift = !drift.enabled;
                       setDrift((d) => ({...d, enabled: nextDrift}));
                       showToast(
-                        nextDrift ? 'Weather Drift evolving slowly' : 'Weather Drift paused',
+                        nextDrift ? t.toasts.weatherDriftEnabled : t.toasts.weatherDriftPaused,
                       );
                     }}
                     aria-pressed={drift.enabled}
@@ -703,7 +750,7 @@ export default function App() {
                     }}
                   >
                     <Wind className="h-4 w-4 shrink-0" aria-hidden="true" />
-                    <span>Weather Drift</span>
+                    <span>{t.horizon.weatherDrift}</span>
                   </button>
                 </div>
 
@@ -716,10 +763,10 @@ export default function App() {
                         className="font-medium"
                         style={{color: 'var(--text-muted)'}}
                       >
-                        Coast Intensity (All Active Layers)
+                        {t.horizon.coastIntensityLabel}
                       </label>
                       <span className="font-mono-data" style={{color: 'var(--accent)'}}>
-                        {masterIntensityBand} · {effectiveMasterIntensityPct}%
+                        {masterIntensityBandLabel} · {effectiveMasterIntensityPct}%
                         {drift.enabled &&
                         isPlaying &&
                         effectiveMasterIntensityPct !== baseMasterIntensityPct
@@ -742,9 +789,9 @@ export default function App() {
                       className="flex items-center justify-between text-[11px] -mt-2"
                       style={{color: 'var(--text-muted)'}}
                     >
-                      <span>Calm Shore</span>
-                      <span>Overcast Surf</span>
-                      <span>Heavy Storm</span>
+                      <span>{t.horizon.calmShore}</span>
+                      <span>{t.horizon.overcastSurf}</span>
+                      <span>{t.horizon.heavyStorm}</span>
                     </div>
                   </div>
 
@@ -760,7 +807,7 @@ export default function App() {
                         ) : (
                           <Volume2 className="h-3.5 w-3.5" aria-hidden="true" />
                         )}
-                        Master Output
+                        {t.horizon.masterOutput}
                       </label>
                       <span className="font-mono-data">{masterVolume}%</span>
                     </div>
@@ -785,7 +832,7 @@ export default function App() {
               <section id="utility-deck" className="surface-panel rounded-3xl p-6">
                 <div
                   role="tablist"
-                  aria-label="Studio tools"
+                  aria-label={t.nav.studioToolsAria}
                   className={`grid ${isNativeAndroid ? 'grid-cols-2' : 'grid-cols-3'} gap-1.5 rounded-xl p-1 bg-black/20 mb-6`}
                 >
                   <button
@@ -803,7 +850,7 @@ export default function App() {
                         desktopUtilityTab === 'presets' ? 'var(--accent)' : 'var(--text-muted)',
                     }}
                   >
-                    Presets
+                    {t.nav.presets}
                   </button>
                   <button
                     type="button"
@@ -820,7 +867,7 @@ export default function App() {
                         desktopUtilityTab === 'timer' ? 'var(--accent)' : 'var(--text-muted)',
                     }}
                   >
-                    Sleep &amp; Display
+                    {t.nav.sleepAndDisplay}
                   </button>
                   {!isNativeAndroid && (
                     <button
@@ -840,7 +887,7 @@ export default function App() {
                           desktopUtilityTab === 'android' ? 'var(--accent)' : 'var(--text-muted)',
                       }}
                     >
-                      Android APK
+                      {t.nav.androidApk}
                     </button>
                   )}
                 </div>
@@ -872,20 +919,21 @@ export default function App() {
                 <div className="flex items-center justify-between gap-4">
                   <div>
                     <h2 className="font-display text-xl font-medium tracking-tight">
-                      Coastal Sound Layers
+                      {t.deck.title}
                     </h2>
                     <p
                       className="text-xs font-mono-data mt-0.5"
                       style={{color: 'var(--text-muted)'}}
                     >
-                      {activeLayerCount} of {LAYER_ORDER.length} active · Procedural non-repeating
-                      synthesis
+                      {t.deck.activeSummary(activeLayerCount, LAYER_ORDER.length)}
                     </p>
                   </div>
                   <button
                     type="button"
                     onClick={handleResetToCalm}
-                    title={`Reset to ${BUILT_IN_PRESETS[0].name}`}
+                    title={t.deck.resetToPresetTitle(
+                      getLocalizedPresetCopy(t, BUILT_IN_PRESETS[0]).name,
+                    )}
                     className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border px-3 text-xs font-medium transition-colors hover:bg-white/10 whitespace-nowrap shrink-0 cursor-pointer"
                     style={{
                       borderColor: 'var(--border-subtle)',
@@ -893,7 +941,7 @@ export default function App() {
                     }}
                   >
                     <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-                    Reset
+                    {t.deck.reset}
                   </button>
                 </div>
 
@@ -901,14 +949,14 @@ export default function App() {
                 <div
                   className="grid grid-cols-1 sm:grid-cols-3 gap-2"
                   role="group"
-                  aria-label="All layers batch controls"
+                  aria-label={t.deck.batchControlsAria}
                 >
                   <div className="rounded-xl bg-black/20 p-1.5 flex items-center justify-between gap-1.5">
                     <span
                       className="text-[11px] font-medium pl-1.5 shrink-0"
                       style={{color: 'var(--text-muted)'}}
                     >
-                      Layers
+                      {t.deck.layersLabel}
                     </span>
                     <div className="grid grid-cols-2 gap-1 flex-1 max-w-[152px]">
                       <button
@@ -921,7 +969,7 @@ export default function App() {
                           color: 'var(--text-muted)',
                         }}
                       >
-                        All Off
+                        {t.deck.allOff}
                       </button>
                       <button
                         type="button"
@@ -933,7 +981,7 @@ export default function App() {
                           color: 'var(--text-primary)',
                         }}
                       >
-                        All On
+                        {t.deck.allOn}
                       </button>
                     </div>
                   </div>
@@ -943,7 +991,7 @@ export default function App() {
                       className="text-[11px] font-medium pl-1.5 shrink-0"
                       style={{color: 'var(--text-muted)'}}
                     >
-                      Levels
+                      {t.deck.levelsLabel}
                     </span>
                     <div className="grid grid-cols-2 gap-1 flex-1 max-w-[152px]">
                       <button
@@ -955,7 +1003,7 @@ export default function App() {
                           color: 'var(--text-muted)',
                         }}
                       >
-                        Min
+                        {t.deck.min}
                       </button>
                       <button
                         type="button"
@@ -966,7 +1014,7 @@ export default function App() {
                           color: 'var(--text-primary)',
                         }}
                       >
-                        Max
+                        {t.deck.max}
                       </button>
                     </div>
                   </div>
@@ -976,7 +1024,7 @@ export default function App() {
                       className="text-[11px] font-medium pl-1.5 shrink-0"
                       style={{color: 'var(--text-muted)'}}
                     >
-                      Intensity
+                      {t.deck.intensityLabel}
                     </span>
                     <div className="grid grid-cols-2 gap-1 flex-1 max-w-[152px]">
                       <button
@@ -988,7 +1036,7 @@ export default function App() {
                           color: 'var(--text-muted)',
                         }}
                       >
-                        Min
+                        {t.deck.min}
                       </button>
                       <button
                         type="button"
@@ -999,7 +1047,7 @@ export default function App() {
                           color: 'var(--text-primary)',
                         }}
                       >
-                        Max
+                        {t.deck.max}
                       </button>
                     </div>
                   </div>
@@ -1037,7 +1085,7 @@ export default function App() {
 
       {/* Mobile Fixed Bottom Navigation Bar */}
       <nav
-        aria-label="Mobile navigation"
+        aria-label={t.nav.mobileAria}
         className="fixed bottom-0 left-0 right-0 z-30 border-t backdrop-blur-md lg:hidden pb-safe"
         style={{
           backgroundColor: 'var(--surface-elevated)',
@@ -1047,11 +1095,11 @@ export default function App() {
         <div className={`grid ${isNativeAndroid ? 'grid-cols-3' : 'grid-cols-4'} h-14 items-center`}>
           {(
             [
-              {id: 'mixer', label: 'Mixer', icon: SlidersHorizontal},
-              {id: 'presets', label: 'Presets', icon: Bookmark},
-              {id: 'timer', label: 'Timer', icon: Clock},
+              {id: 'mixer', label: t.nav.mixer, icon: SlidersHorizontal},
+              {id: 'presets', label: t.nav.presets, icon: Bookmark},
+              {id: 'timer', label: t.nav.timer, icon: Clock},
               ...(!isNativeAndroid
-                ? [{id: 'android' as const, label: 'Android', icon: Smartphone}]
+                ? [{id: 'android' as const, label: t.nav.android, icon: Smartphone}]
                 : []),
             ] as const
           ).map((item) => {

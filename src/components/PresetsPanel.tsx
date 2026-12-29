@@ -1,6 +1,7 @@
 import React, {useState} from 'react';
 import {Check, Plus, Trash2} from 'lucide-react';
 import {computeStormIndex, getWeatherBand} from '../data/presets';
+import {getLocalizedPresetCopy, useI18n} from '../i18n/I18nContext';
 import {CoastalPreset} from '../types/soundscape';
 
 interface PresetsPanelProps {
@@ -20,19 +21,20 @@ export const PresetsPanel: React.FC<PresetsPanelProps> = ({
   onSaveCustomPreset,
   onDeleteCustomPreset,
 }) => {
+  const {t} = useI18n();
   const [newName, setNewName] = useState('');
-  const [error, setError] = useState('');
+  const [hasEmptyError, setHasEmptyError] = useState(false);
 
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = newName.trim();
     if (!trimmed) {
-      setError('Enter a short title for your coastal mix.');
+      setHasEmptyError(true);
       return;
     }
     onSaveCustomPreset(trimmed);
     setNewName('');
-    setError('');
+    setHasEmptyError(false);
   };
 
   return (
@@ -44,7 +46,7 @@ export const PresetsPanel: React.FC<PresetsPanelProps> = ({
           className="block text-sm font-semibold"
           style={{color: 'var(--text-primary)'}}
         >
-          Save current mix
+          {t.presetsPanel.saveCurrentMix}
         </label>
         <div className="flex gap-2">
           <input
@@ -54,9 +56,9 @@ export const PresetsPanel: React.FC<PresetsPanelProps> = ({
             value={newName}
             onChange={(e) => {
               setNewName(e.target.value);
-              if (error) setError('');
+              if (hasEmptyError) setHasEmptyError(false);
             }}
-            placeholder="e.g. Rainy Cliffside Sleep"
+            placeholder={t.presetsPanel.placeholder}
             className="min-h-[44px] flex-1 rounded-xl border bg-black/20 px-3.5 text-sm placeholder:opacity-50 focus:outline-none focus-visible:ring-2"
             style={{
               borderColor: 'var(--border-subtle)',
@@ -72,12 +74,12 @@ export const PresetsPanel: React.FC<PresetsPanelProps> = ({
             }}
           >
             <Plus className="h-4 w-4" aria-hidden="true" />
-            Save
+            {t.presetsPanel.save}
           </button>
         </div>
-        {error && (
+        {hasEmptyError && (
           <p className="text-xs" style={{color: '#f59e0b'}}>
-            {error}
+            {t.presetsPanel.emptyNameError}
           </p>
         )}
       </form>
@@ -85,7 +87,7 @@ export const PresetsPanel: React.FC<PresetsPanelProps> = ({
       {/* Custom Saved Mixes */}
       {customPresets.length > 0 && (
         <div>
-          <h3 className="text-sm font-semibold mb-2">Your Saved Mixes</h3>
+          <h3 className="text-sm font-semibold mb-2">{t.presetsPanel.yourSavedMixes}</h3>
           <div
             className="divide-y"
             style={{borderColor: 'var(--border-subtle)'}}
@@ -93,6 +95,7 @@ export const PresetsPanel: React.FC<PresetsPanelProps> = ({
             {customPresets.map((preset) => {
               const isActive = preset.id === activePresetId;
               const band = getWeatherBand(Math.round(computeStormIndex(preset.layers) * 100));
+              const bandLabel = t.weather.bands[band];
               const activeCount = Object.values(preset.layers).filter((l) => l.enabled).length;
               return (
                 <div
@@ -117,13 +120,13 @@ export const PresetsPanel: React.FC<PresetsPanelProps> = ({
                       )}
                     </div>
                     <p className="text-xs mt-0.5 font-mono-data" style={{color: 'var(--text-muted)'}}>
-                      {band} · {activeCount} active layers
+                      {bandLabel} · {t.presetsPanel.activeLayersCount(activeCount)}
                     </p>
                   </button>
                   <button
                     type="button"
                     onClick={() => onDeleteCustomPreset(preset.id)}
-                    aria-label={`Delete ${preset.name}`}
+                    aria-label={t.presetsPanel.deletePresetAria(preset.name)}
                     className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl transition-colors hover:bg-white/10 cursor-pointer"
                     style={{color: 'var(--text-muted)'}}
                   >
@@ -138,7 +141,7 @@ export const PresetsPanel: React.FC<PresetsPanelProps> = ({
 
       {/* Curated Coastal Scenes */}
       <div>
-        <h3 className="text-sm font-semibold mb-2">Curated Coastal Scenes</h3>
+        <h3 className="text-sm font-semibold mb-2">{t.presetsPanel.curatedCoastalScenes}</h3>
         <div
           className="divide-y"
           style={{borderColor: 'var(--border-subtle)'}}
@@ -147,7 +150,9 @@ export const PresetsPanel: React.FC<PresetsPanelProps> = ({
             const isActive = preset.id === activePresetId;
             const stormPct = Math.round(computeStormIndex(preset.layers) * 100);
             const band = getWeatherBand(stormPct);
+            const bandLabel = t.weather.bands[band];
             const activeCount = Object.values(preset.layers).filter((l) => l.enabled).length;
+            const localized = getLocalizedPresetCopy(t, preset);
 
             return (
               <button
@@ -163,21 +168,21 @@ export const PresetsPanel: React.FC<PresetsPanelProps> = ({
                       className="text-sm font-semibold"
                       style={{color: isActive ? 'var(--accent)' : 'var(--text-primary)'}}
                     >
-                      {preset.name}
+                      {localized.name}
                     </span>
                     {isActive && (
                       <Check className="h-4 w-4 shrink-0" style={{color: 'var(--accent)'}} />
                     )}
                   </div>
                   <p className="text-xs mt-0.5 leading-relaxed" style={{color: 'var(--text-muted)'}}>
-                    {preset.description}
+                    {localized.description}
                   </p>
                 </div>
                 <span
                   className="text-xs font-mono-data shrink-0 whitespace-nowrap"
                   style={{color: 'var(--text-muted)'}}
                 >
-                  {band} · {activeCount}
+                  {bandLabel} · {activeCount}
                 </span>
               </button>
             );

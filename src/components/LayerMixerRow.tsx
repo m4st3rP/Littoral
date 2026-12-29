@@ -11,7 +11,8 @@ import {
   Waves,
   Wind,
 } from 'lucide-react';
-import {getIntensityLabel, LAYER_DESCRIPTORS} from '../data/presets';
+import {LAYER_DESCRIPTORS} from '../data/presets';
+import {getLocalizedIntensityLabel, useI18n} from '../i18n/I18nContext';
 import {LayerConfig, LayerVariant, SoundLayerId} from '../types/soundscape';
 import {ToggleSwitch} from './ToggleSwitch';
 
@@ -54,11 +55,17 @@ export const LayerMixerRow: React.FC<LayerMixerRowProps> = React.memo(({
   onVariantChange,
   onAudition,
 }) => {
+  const {t} = useI18n();
   const descriptor = LAYER_DESCRIPTORS[id];
+  const localizedLayer = t.layers[id];
   const Icon = LAYER_ICONS[id];
   const activeVariant: LayerVariant =
     config.variant && descriptor.variants[config.variant] ? config.variant : 'a';
-  const variantMeta = descriptor.variants[activeVariant] ?? descriptor.variants.a!;
+  const variantMeta =
+    localizedLayer.variants[activeVariant] ??
+    localizedLayer.variants.a ??
+    descriptor.variants[activeVariant] ??
+    descriptor.variants.a!;
   const canAudition = SPORADIC_LAYERS.includes(id) && config.enabled && isPlaying && Boolean(onAudition);
 
   const shownIntensity = Math.round(
@@ -66,7 +73,7 @@ export const LayerMixerRow: React.FC<LayerMixerRowProps> = React.memo(({
       ? effectiveIntensity
       : config.intensity,
   );
-  const characterLabel = getIntensityLabel(id, shownIntensity);
+  const characterLabel = getLocalizedIntensityLabel(t, id, shownIntensity);
 
   return (
     <div
@@ -93,13 +100,13 @@ export const LayerMixerRow: React.FC<LayerMixerRowProps> = React.memo(({
           <div className="min-w-0">
             <div className="flex items-baseline gap-2.5 flex-wrap">
               <h3 className="text-[15px] font-semibold tracking-tight truncate">
-                {descriptor.name}
+                {localizedLayer.name}
               </h3>
               <span
                 className="text-xs font-mono-data whitespace-nowrap"
                 style={{color: config.enabled ? 'var(--accent)' : 'var(--text-muted)'}}
               >
-                {config.enabled ? `${characterLabel} · ${config.level}%` : 'Muted'}
+                {config.enabled ? `${characterLabel} · ${config.level}%` : t.layerRow.muted}
               </span>
             </div>
             <p className="text-xs mt-0.5 truncate" style={{color: 'var(--text-muted)'}}>
@@ -120,14 +127,14 @@ export const LayerMixerRow: React.FC<LayerMixerRowProps> = React.memo(({
               }}
             >
               <Volume2 className="h-3.5 w-3.5" aria-hidden="true" />
-              Test
+              {t.layerRow.test}
             </button>
           )}
 
           <ToggleSwitch
             checked={config.enabled}
             onChange={() => onToggle(id)}
-            ariaLabel={`${descriptor.name} ${config.enabled ? 'on' : 'off'}`}
+            ariaLabel={t.layerRow.toggleAria(localizedLayer.name, config.enabled)}
           />
         </div>
       </div>
@@ -136,11 +143,14 @@ export const LayerMixerRow: React.FC<LayerMixerRowProps> = React.memo(({
       <div
         className="mt-3 grid grid-cols-3 gap-1 rounded-xl p-1 bg-black/20"
         role="group"
-        aria-label={`${descriptor.name} sound options`}
+        aria-label={t.layerRow.soundOptionsAria(localizedLayer.name)}
       >
         {descriptor.variantOrder.map((vKey) => {
           const isSelected = activeVariant === vKey;
-          const vLabel = descriptor.variants[vKey]?.label ?? vKey.toUpperCase();
+          const vLabel =
+            localizedLayer.variants[vKey]?.label ??
+            descriptor.variants[vKey]?.label ??
+            vKey.toUpperCase();
           return (
             <button
               key={vKey}
@@ -168,7 +178,7 @@ export const LayerMixerRow: React.FC<LayerMixerRowProps> = React.memo(({
               className="font-medium"
               style={{color: 'var(--text-muted)'}}
             >
-              Level
+              {t.layerRow.level}
             </label>
             <span className="font-mono-data" style={{color: 'var(--text-primary)'}}>
               {config.level}%
@@ -196,15 +206,15 @@ export const LayerMixerRow: React.FC<LayerMixerRowProps> = React.memo(({
             <button
               type="button"
               onClick={() => onLevelChange(id, 0)}
-              aria-label={`Minimise ${descriptor.name} level`}
+              aria-label={t.layerRow.minimiseLevelAria(localizedLayer.name)}
               className="hover:underline cursor-pointer transition-opacity hover:opacity-100 opacity-85"
             >
-              Min
+              {t.layerRow.min}
             </button>
             <button
               type="button"
               onClick={() => onLevelChange(id, 50)}
-              aria-label={`Set ${descriptor.name} level to 50%`}
+              aria-label={t.layerRow.midLevelAria(localizedLayer.name)}
               className="hover:underline cursor-pointer transition-opacity hover:opacity-100 opacity-85"
             >
               50%
@@ -212,10 +222,10 @@ export const LayerMixerRow: React.FC<LayerMixerRowProps> = React.memo(({
             <button
               type="button"
               onClick={() => onLevelChange(id, 100)}
-              aria-label={`Maximise ${descriptor.name} level`}
+              aria-label={t.layerRow.maximiseLevelAria(localizedLayer.name)}
               className="hover:underline cursor-pointer transition-opacity hover:opacity-100 opacity-85"
             >
-              Max
+              {t.layerRow.max}
             </button>
           </div>
         </div>
@@ -227,7 +237,7 @@ export const LayerMixerRow: React.FC<LayerMixerRowProps> = React.memo(({
               className="font-medium"
               style={{color: 'var(--text-muted)'}}
             >
-              Intensity
+              {t.layerRow.intensity}
             </label>
             <span className="font-mono-data" style={{color: 'var(--text-primary)'}}>
               {shownIntensity}%
@@ -256,26 +266,26 @@ export const LayerMixerRow: React.FC<LayerMixerRowProps> = React.memo(({
             <button
               type="button"
               onClick={() => onIntensityChange(id, 0)}
-              aria-label={`Minimise ${descriptor.name} intensity`}
+              aria-label={t.layerRow.minimiseIntensityAria(localizedLayer.name)}
               className="hover:underline cursor-pointer transition-opacity hover:opacity-100 opacity-85"
             >
-              Calm
+              {t.layerRow.calm}
             </button>
             <button
               type="button"
               onClick={() => onIntensityChange(id, 50)}
-              aria-label={`Set ${descriptor.name} intensity to 50%`}
+              aria-label={t.layerRow.midIntensityAria(localizedLayer.name)}
               className="hover:underline cursor-pointer transition-opacity hover:opacity-100 opacity-85"
             >
-              Moderate
+              {t.layerRow.moderate}
             </button>
             <button
               type="button"
               onClick={() => onIntensityChange(id, 100)}
-              aria-label={`Maximise ${descriptor.name} intensity`}
+              aria-label={t.layerRow.maximiseIntensityAria(localizedLayer.name)}
               className="hover:underline cursor-pointer transition-opacity hover:opacity-100 opacity-85"
             >
-              Stormy
+              {t.layerRow.stormy}
             </button>
           </div>
         </div>

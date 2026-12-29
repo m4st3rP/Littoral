@@ -1,10 +1,12 @@
 import React, {useEffect, useRef, useState} from 'react';
 import {Check, Copy, Smartphone} from 'lucide-react';
+import {useI18n} from '../i18n/I18nContext';
 import {PWAInstallButton} from './PWAInstallButton';
 
 type ApkWorkflow = 'twa' | 'capacitor';
 
 export const AndroidApkPanel: React.FC = () => {
+  const {t} = useI18n();
   const [workflow, setWorkflow] = useState<ApkWorkflow>('twa');
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [swReady, setSwReady] = useState(false);
@@ -62,11 +64,10 @@ cd android && ./gradlew assembleRelease`;
         <div>
           <div className="flex items-center gap-2">
             <Smartphone className="h-4 w-4" style={{color: 'var(--accent)'}} aria-hidden="true" />
-            <h3 className="text-sm font-semibold">Android APK &amp; PWA Packaging</h3>
+            <h3 className="text-sm font-semibold">{t.androidPanel.title}</h3>
           </div>
           <p className="text-xs mt-1 leading-relaxed" style={{color: 'var(--text-muted)'}}>
-            Littoral runs 100% offline with zero external audio files—ready for direct PWA install,
-            TWA Play Store builds, or self-contained Capacitor APKs.
+            {t.androidPanel.subtitle}
           </p>
         </div>
         <PWAInstallButton />
@@ -78,27 +79,27 @@ cd android && ./gradlew assembleRelease`;
         style={{borderColor: 'var(--border-subtle)'}}
       >
         <div className="flex items-center justify-between">
-          <span style={{color: 'var(--text-muted)'}}>Web App Manifest</span>
+          <span style={{color: 'var(--text-muted)'}}>{t.androidPanel.webAppManifest}</span>
           <span className="font-mono-data" style={{color: 'var(--accent)'}}>
-            Standalone · Ready
+            {t.androidPanel.manifestReady}
           </span>
         </div>
         <div className="flex items-center justify-between">
-          <span style={{color: 'var(--text-muted)'}}>Adaptive &amp; Maskable Icons</span>
+          <span style={{color: 'var(--text-muted)'}}>{t.androidPanel.adaptiveIcons}</span>
           <span className="font-mono-data" style={{color: 'var(--accent)'}}>
             192 / 512 PNG
           </span>
         </div>
         <div className="flex items-center justify-between">
-          <span style={{color: 'var(--text-muted)'}}>Offline Service Worker</span>
+          <span style={{color: 'var(--text-muted)'}}>{t.androidPanel.offlineServiceWorker}</span>
           <span className="font-mono-data" style={{color: 'var(--accent)'}}>
-            {swReady ? 'Active' : 'Configured'}
+            {swReady ? t.androidPanel.swActive : t.androidPanel.swConfigured}
           </span>
         </div>
         <div className="flex items-center justify-between">
-          <span style={{color: 'var(--text-muted)'}}>TWA &amp; Capacitor Configs</span>
+          <span style={{color: 'var(--text-muted)'}}>{t.androidPanel.twaAndCapacitorConfigs}</span>
           <span className="font-mono-data" style={{color: 'var(--accent)'}}>
-            Included
+            {t.androidPanel.included}
           </span>
         </div>
       </div>
@@ -114,7 +115,7 @@ cd android && ./gradlew assembleRelease`;
             color: workflow === 'twa' ? 'var(--accent)' : 'var(--text-muted)',
           }}
         >
-          TWA (Bubblewrap / PWABuilder)
+          {t.androidPanel.tabTwa}
         </button>
         <button
           type="button"
@@ -125,17 +126,16 @@ cd android && ./gradlew assembleRelease`;
             color: workflow === 'capacitor' ? 'var(--accent)' : 'var(--text-muted)',
           }}
         >
-          Capacitor (Offline APK)
+          {t.androidPanel.tabCapacitor}
         </button>
       </div>
 
       {workflow === 'twa' ? (
         <div className="space-y-3 text-xs leading-relaxed">
           <p style={{color: 'var(--text-muted)'}}>
-            Trusted Web Activity wraps the deployed HTTPS URL into a lightweight Android APK (&lt;2
-            MB) with full Chrome Web Audio and 120Hz rendering performance. Replace the SHA-256
-            fingerprint in <span className="font-mono-data">.well-known/assetlinks.json</span> after
-            signing to remove the browser address bar.
+            {t.androidPanel.twaIntroBeforeFile}
+            <span className="font-mono-data">.well-known/assetlinks.json</span>
+            {t.androidPanel.twaIntroAfterFile}
           </p>
           <div className="relative rounded-xl border bg-black/35 p-3.5" style={{borderColor: 'var(--border-subtle)'}}>
             <pre className="font-mono-data text-[11px] overflow-x-auto leading-5 pr-10">
@@ -144,7 +144,7 @@ cd android && ./gradlew assembleRelease`;
             <button
               type="button"
               onClick={() => copyText('twa', twaCommand)}
-              aria-label="Copy Bubblewrap commands"
+              aria-label={t.androidPanel.copyTwaAria}
               className="absolute right-2 top-2 flex min-h-[36px] min-w-[36px] items-center justify-center rounded-lg hover:bg-white/10 transition-colors cursor-pointer"
               style={{color: 'var(--accent)'}}
             >
@@ -152,18 +152,20 @@ cd android && ./gradlew assembleRelease`;
             </button>
           </div>
           <p style={{color: 'var(--text-muted)'}}>
-            Prefer a no-CLI build? Paste your deployed URL directly into{' '}
-            <strong style={{color: 'var(--text-primary)'}}>pwabuilder.com</strong> to download a
-            signed Android APK and AAB package automatically.
+            {t.androidPanel.twaNoCliBeforeSite}
+            <strong style={{color: 'var(--text-primary)'}}>pwabuilder.com</strong>
+            {t.androidPanel.twaNoCliAfterSite}
           </p>
         </div>
       ) : (
         <div className="space-y-3 text-xs leading-relaxed">
           <p style={{color: 'var(--text-muted)'}}>
-            Capacitor bundles the compiled <span className="font-mono-data">dist/</span> web assets
-            inside a self-contained Android APK that requires zero internet access even on first
-            launch. <span className="font-mono-data">capacitor.config.ts</span> is pre-configured
-            with package ID <span className="font-mono-data">app.littoral.coast</span>.
+            {t.androidPanel.capacitorIntroPart1}
+            <span className="font-mono-data">dist/</span>
+            {t.androidPanel.capacitorIntroPart2}
+            <span className="font-mono-data">capacitor.config.ts</span>
+            {t.androidPanel.capacitorIntroPart3}
+            <span className="font-mono-data">app.littoral.coast</span>.
           </p>
           <div className="relative rounded-xl border bg-black/35 p-3.5" style={{borderColor: 'var(--border-subtle)'}}>
             <pre className="font-mono-data text-[11px] overflow-x-auto leading-5 pr-10">
@@ -172,7 +174,7 @@ cd android && ./gradlew assembleRelease`;
             <button
               type="button"
               onClick={() => copyText('cap', capacitorCommand)}
-              aria-label="Copy Capacitor build commands"
+              aria-label={t.androidPanel.copyCapacitorAria}
               className="absolute right-2 top-2 flex min-h-[36px] min-w-[36px] items-center justify-center rounded-lg hover:bg-white/10 transition-colors cursor-pointer"
               style={{color: 'var(--accent)'}}
             >
@@ -180,7 +182,7 @@ cd android && ./gradlew assembleRelease`;
             </button>
           </div>
           <p style={{color: 'var(--text-muted)'}}>
-            Output APK location:{' '}
+            {t.androidPanel.outputApkLocation}{' '}
             <span className="font-mono-data" style={{color: 'var(--text-primary)'}}>
               android/app/build/outputs/apk/release/
             </span>

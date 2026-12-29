@@ -1,11 +1,26 @@
 import {useCallback, useEffect, useRef, useState} from 'react';
 
+export interface SleepTimerMessages {
+  finished: string;
+  setForMinutes: (mins: number) => string;
+  extendedByMinutes: (mins: number) => string;
+  cancelled: string;
+}
+
+const DEFAULT_SLEEP_TIMER_MESSAGES: SleepTimerMessages = {
+  finished: 'Sleep timer finished — soundscape paused',
+  setForMinutes: (mins) => `Sleep timer set for ${mins} min`,
+  extendedByMinutes: (mins) => `Extended timer by ${mins} min`,
+  cancelled: 'Sleep timer cancelled',
+};
+
 interface UseSleepTimerOptions {
   isPlaying: boolean;
   onStartPlayback: () => Promise<boolean | void> | boolean | void;
   onPausePlayback: () => Promise<void>;
   onFadeMultiplierChange: (multiplier01: number) => void;
   onToast: (message: string) => void;
+  messages?: SleepTimerMessages;
 }
 
 export function computeSleepFadeMultiplier(remainingSec: number, totalSec: number): number {
@@ -27,7 +42,10 @@ export function useSleepTimer({
   onPausePlayback,
   onFadeMultiplierChange,
   onToast,
+  messages = DEFAULT_SLEEP_TIMER_MESSAGES,
 }: UseSleepTimerOptions) {
+  const messagesRef = useRef<SleepTimerMessages>(messages);
+  messagesRef.current = messages;
   const [timerEndAt, setTimerEndAt] = useState<number | null>(null);
   const [pausedRemainingSec, setPausedRemainingSec] = useState<number | null>(null);
   const [timerTotalSec, setTimerTotalSec] = useState<number>(0);
@@ -81,7 +99,7 @@ export function useSleepTimer({
       void onPausePlayback().finally(() => {
         onFadeMultiplierChange(1);
       });
-      onToast('Sleep timer finished — soundscape paused');
+      onToast(messagesRef.current.finished);
     };
 
     tick();
@@ -111,7 +129,7 @@ export function useSleepTimer({
 
       if (isPlaying) {
         pendingStartRef.current = false;
-        onToast(`Sleep timer set for ${normalizedMin} min`);
+        onToast(messagesRef.current.setForMinutes(normalizedMin));
         return;
       }
 
@@ -133,7 +151,7 @@ export function useSleepTimer({
             return;
           }
           setTimerEndAt(Date.now() + total * 1000);
-          onToast(`Sleep timer set for ${normalizedMin} min`);
+          onToast(messagesRef.current.setForMinutes(normalizedMin));
         })
         .catch(() => {
           if (reqId !== startRequestIdRef.current) return;
@@ -152,12 +170,12 @@ export function useSleepTimer({
       if (timerEndAt !== null) {
         setTimerTotalSec((prev) => prev + extraSec);
         setTimerEndAt((prev) => (prev !== null ? prev + extraSec * 1000 : null));
-        onToast(`Extended timer by ${extraMinutes} min`);
+        onToast(messagesRef.current.extendedByMinutes(extraMinutes));
       } else if (pausedRemainingSec !== null) {
         setTimerTotalSec((prev) => prev + extraSec);
         setPausedRemainingSec((prev) => (prev !== null ? prev + extraSec : null));
         setTimerRemainingSec((prev) => (prev !== null ? prev + extraSec : null));
-        onToast(`Extended timer by ${extraMinutes} min`);
+        onToast(messagesRef.current.extendedByMinutes(extraMinutes));
       }
     },
     [timerEndAt, pausedRemainingSec, onToast],
@@ -170,7 +188,7 @@ export function useSleepTimer({
     setPausedRemainingSec(null);
     setTimerRemainingSec(null);
     onFadeMultiplierChange(1);
-    onToast('Sleep timer cancelled');
+    onToast(messagesRef.current.cancelled);
   }, [onFadeMultiplierChange, onToast]);
 
   const getResumeFadeMultiplier = useCallback((): number => {

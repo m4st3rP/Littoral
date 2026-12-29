@@ -1,8 +1,10 @@
 import React, {useEffect, useRef, useState} from 'react';
 import {Download, Share, X} from 'lucide-react';
 import {usePWAInstall} from '../hooks/usePWAInstall';
+import {useI18n} from '../i18n/I18nContext';
 
 export const PWAInstallButton: React.FC = () => {
+  const {t} = useI18n();
   const {isInstallable, isInstalled, isIOS, install} = usePWAInstall();
   const [showIOSGuide, setShowIOSGuide] = useState(false);
   const triggerButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -59,8 +61,8 @@ export const PWAInstallButton: React.FC = () => {
         }}
       >
         <Download className="h-3.5 w-3.5" aria-hidden="true" />
-        <span className="hidden sm:inline">Install App</span>
-        <span className="sm:hidden">Install</span>
+        <span className="hidden sm:inline">{t.pwa.installApp}</span>
+        <span className="sm:hidden">{t.pwa.installShort}</span>
       </button>
     );
   }
@@ -80,8 +82,8 @@ export const PWAInstallButton: React.FC = () => {
           }}
         >
           <Share className="h-3.5 w-3.5" aria-hidden="true" />
-          <span className="hidden sm:inline">Install on iOS</span>
-          <span className="sm:hidden">Install</span>
+          <span className="hidden sm:inline">{t.pwa.installOnIos}</span>
+          <span className="sm:hidden">{t.pwa.installShort}</span>
         </button>
 
         {showIOSGuide && (
@@ -99,13 +101,13 @@ export const PWAInstallButton: React.FC = () => {
             <div className="surface-elevated w-full max-w-sm rounded-2xl p-6 shadow-2xl">
               <div className="flex items-center justify-between gap-4">
                 <h3 id="ios-install-title" className="font-display text-lg font-medium">
-                  Install on iPhone or iPad
+                  {t.pwa.iosModalTitle}
                 </h3>
                 <button
                   ref={closeButtonRef}
                   type="button"
                   onClick={() => setShowIOSGuide(false)}
-                  aria-label="Close install instructions"
+                  aria-label={t.pwa.closeInstructionsAria}
                   className="flex min-h-[40px] min-w-[40px] items-center justify-center rounded-xl transition-colors hover:bg-white/10 cursor-pointer"
                 >
                   <X className="h-4 w-4" />
@@ -116,14 +118,16 @@ export const PWAInstallButton: React.FC = () => {
                 style={{color: 'var(--text-muted)'}}
               >
                 <li>
-                  1. Tap the <strong style={{color: 'var(--text-primary)'}}>Share</strong> button in
-                  Safari&apos;s toolbar.
+                  {t.pwa.iosStep1Before}
+                  <strong style={{color: 'var(--text-primary)'}}>{t.pwa.iosStep1Highlight}</strong>
+                  {t.pwa.iosStep1After}
                 </li>
                 <li>
-                  2. Scroll down and choose{' '}
-                  <strong style={{color: 'var(--text-primary)'}}>Add to Home Screen</strong>.
+                  {t.pwa.iosStep2Before}
+                  <strong style={{color: 'var(--text-primary)'}}>{t.pwa.iosStep2Highlight}</strong>
+                  {t.pwa.iosStep2After}
                 </li>
-                <li>3. Launch Littoral from your home screen for full-screen offline listening.</li>
+                <li>{t.pwa.iosStep3}</li>
               </ol>
               <button
                 ref={doneButtonRef}
@@ -135,7 +139,7 @@ export const PWAInstallButton: React.FC = () => {
                   color: 'var(--accent-contrast)',
                 }}
               >
-                Done
+                {t.pwa.done}
               </button>
             </div>
           </div>

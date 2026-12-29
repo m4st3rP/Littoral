@@ -5,6 +5,7 @@ interface MediaSessionOptions {
   isPlaying: boolean;
   presetName: string;
   weatherLabel: string;
+  artistLabel?: string;
   onPlay: () => void;
   onPause: () => void;
   onNextPreset: () => void;
@@ -61,6 +62,7 @@ export function useMediaSessionAndWakeLock({
   isPlaying,
   presetName,
   weatherLabel,
+  artistLabel = 'Littoral Coastal Soundscape',
   onPlay,
   onPause,
   onNextPreset,
@@ -218,7 +220,7 @@ export function useMediaSessionAndWakeLock({
     if (getAndroidBridge()) return;
     if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
 
-    const metaKey = `${presetName}|${weatherLabel}`;
+    const metaKey = `${presetName}|${weatherLabel}|${artistLabel}`;
     try {
       if (lastWebMetadataRef.current !== metaKey) {
         lastWebMetadataRef.current = metaKey;
@@ -227,7 +229,7 @@ export function useMediaSessionAndWakeLock({
         const icon512 = `${baseUrl}pwa-512x512.png`;
         navigator.mediaSession.metadata = new MediaMetadata({
           title: presetName,
-          artist: 'Littoral Coastal Soundscape',
+          artist: artistLabel,
           album: weatherLabel,
           artwork: [
             {src: icon192, sizes: '192x192', type: 'image/png'},
@@ -239,7 +241,7 @@ export function useMediaSessionAndWakeLock({
     } catch {
       // Some embedded browsers restrict mediaSession metadata
     }
-  }, [isPlaying, presetName, weatherLabel]);
+  }, [isPlaying, presetName, weatherLabel, artistLabel]);
 
   // 3. Manage Screen Wake Lock for bedside listening (auto-reacquires on tab visibility, no sentinel leaks)
   useEffect(() => {

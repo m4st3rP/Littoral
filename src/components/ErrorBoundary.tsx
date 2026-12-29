@@ -1,4 +1,5 @@
 import React from 'react';
+import {getTranslations, loadInitialLocale} from '../i18n/I18nContext';
 
 interface ErrorBoundaryState {
   hasError: boolean;
@@ -27,6 +28,7 @@ export class ErrorBoundary extends React.Component<
 
   render() {
     if (this.state.hasError) {
+      const t = getTranslations(loadInitialLocale());
       return (
         <div
           className="coastal-backdrop min-h-screen flex items-center justify-center p-6"
@@ -34,11 +36,10 @@ export class ErrorBoundary extends React.Component<
         >
           <div className="surface-panel max-w-md w-full rounded-3xl p-6 text-center space-y-4">
             <h1 className="font-display text-2xl font-medium tracking-tight">
-              Littoral hit a rough swell
+              {t.errorBoundary.title}
             </h1>
             <p className="text-sm leading-relaxed" style={{color: 'var(--text-muted)'}}>
-              Something unexpected interrupted the audio interface. Reload to restore your saved
-              coastal mix.
+              {t.errorBoundary.description}
             </p>
             <button
               type="button"
@@ -49,7 +50,7 @@ export class ErrorBoundary extends React.Component<
                 color: 'var(--accent-contrast)',
               }}
             >
-              Reload Studio
+              {t.errorBoundary.reloadButton}
             </button>
           </div>
         </div>

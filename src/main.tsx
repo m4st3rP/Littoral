@@ -12,6 +12,7 @@ import '@fontsource/plus-jakarta-sans/latin-600.css';
 import '@fontsource/plus-jakarta-sans/latin-700.css';
 import App from './App.tsx';
 import {ErrorBoundary} from './components/ErrorBoundary';
+import {I18nProvider} from './i18n/I18nContext';
 import {getAndroidBridge} from './utils/androidBridge';
 import './index.css';
 
@@ -24,8 +25,10 @@ if (!getAndroidBridge()) {
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <ErrorBoundary>
-      <App />
-    </ErrorBoundary>
+    <I18nProvider>
+      <ErrorBoundary>
+        <App />
+      </ErrorBoundary>
+    </I18nProvider>
   </StrictMode>,
 );

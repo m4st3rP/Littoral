@@ -1,5 +1,7 @@
 import React, {useState} from 'react';
-import {Clock, Eye, Moon, Sun, Waves} from 'lucide-react';
+import {Clock, Eye, Globe, Moon, Sun, Waves} from 'lucide-react';
+import {useI18n} from '../i18n/I18nContext';
+import {Locale} from '../i18n/types';
 import {DriftSpeed, VisualSettings, WeatherDriftState} from '../types/soundscape';
 import {getAndroidBridge} from '../utils/androidBridge';
 import {ToggleSwitch} from './ToggleSwitch';
@@ -22,10 +24,10 @@ interface SleepTimerPanelProps {
 }
 
 const TIMER_PRESETS = [15, 30, 45, 60, 90];
-const DRIFT_SPEEDS: {id: DriftSpeed; label: string}[] = [
-  {id: 'gentle', label: 'Gentle'},
-  {id: 'natural', label: 'Natural'},
-  {id: 'dramatic', label: 'Dramatic'},
+const DRIFT_SPEED_IDS: DriftSpeed[] = ['gentle', 'natural', 'dramatic'];
+const LANGUAGE_OPTIONS: {id: Locale; label: string}[] = [
+  {id: 'en', label: 'English'},
+  {id: 'de', label: 'Deutsch'},
 ];
 
 function formatTime(totalSeconds: number): string {
@@ -50,6 +52,7 @@ export const SleepTimerPanel: React.FC<SleepTimerPanelProps> = ({
   wakeLockActive,
   onWakeLockToggle,
 }) => {
+  const {locale, setLocale, t} = useI18n();
   const [customMinutesText, setCustomMinutesText] = useState('25');
   const trimmedCustom = customMinutesText.trim();
   const rawCustomNum = trimmedCustom === '' ? Number.NaN : Number(trimmedCustom);
@@ -69,14 +72,14 @@ export const SleepTimerPanel: React.FC<SleepTimerPanelProps> = ({
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <Clock className="h-4 w-4" style={{color: 'var(--accent)'}} aria-hidden="true" />
-            <h3 className="text-sm font-semibold">Sleep Timer</h3>
+            <h3 className="text-sm font-semibold">{t.sleepPanel.sleepTimer}</h3>
           </div>
           <span className="text-xs font-mono-data" style={{color: 'var(--text-muted)'}}>
             {timerRemainingSec !== null
               ? isFadingOut
-                ? 'Fading out'
-                : 'Active'
-              : '60s gentle fade-out'}
+                ? t.sleepPanel.statusFadingOut
+                : t.sleepPanel.statusActive
+              : t.sleepPanel.statusIdle}
           </span>
         </div>
 
@@ -87,7 +90,7 @@ export const SleepTimerPanel: React.FC<SleepTimerPanelProps> = ({
                 {formatTime(timerRemainingSec)}
               </span>
               <span className="text-xs" style={{color: 'var(--text-muted)'}}>
-                {isFadingOut ? 'Lowering soundscape softly' : 'Remaining until pause'}
+                {isFadingOut ? t.sleepPanel.loweringSoftly : t.sleepPanel.remainingUntilPause}
               </span>
             </div>
 
@@ -108,7 +111,7 @@ export const SleepTimerPanel: React.FC<SleepTimerPanelProps> = ({
                 className="min-h-[44px] flex-1 rounded-xl border px-3 text-sm font-medium transition-colors hover:bg-white/10 whitespace-nowrap cursor-pointer"
                 style={{borderColor: 'var(--border-subtle)'}}
               >
-                +10 min
+                {t.sleepPanel.extendTenMin}
               </button>
               <button
                 type="button"
@@ -119,7 +122,7 @@ export const SleepTimerPanel: React.FC<SleepTimerPanelProps> = ({
                   color: 'var(--text-muted)',
                 }}
               >
-                Cancel Timer
+                {t.sleepPanel.cancelTimer}
               </button>
             </div>
           </div>
@@ -137,7 +140,7 @@ export const SleepTimerPanel: React.FC<SleepTimerPanelProps> = ({
                     backgroundColor: 'rgba(255,255,255,0.03)',
                   }}
                 >
-                  {mins}m
+                  {t.sleepPanel.minutesShort(mins)}
                 </button>
               ))}
             </div>
@@ -148,7 +151,7 @@ export const SleepTimerPanel: React.FC<SleepTimerPanelProps> = ({
                 className="text-xs whitespace-nowrap"
                 style={{color: 'var(--text-muted)'}}
               >
-                Custom minutes
+                {t.sleepPanel.customMinutes}
               </label>
               <input
                 id="custom-timer-mins"
@@ -174,7 +177,7 @@ export const SleepTimerPanel: React.FC<SleepTimerPanelProps> = ({
                   color: 'var(--accent-contrast)',
                 }}
               >
-                Start {parsedCustomMinutes}m
+                {t.sleepPanel.startMinutes(parsedCustomMinutes)}
               </button>
             </div>
           </div>
@@ -187,49 +190,48 @@ export const SleepTimerPanel: React.FC<SleepTimerPanelProps> = ({
           <div className="min-w-0">
             <div className="flex items-center gap-2">
               <Waves className="h-4 w-4" style={{color: 'var(--accent)'}} aria-hidden="true" />
-              <h3 className="text-sm font-semibold">Weather Drift</h3>
+              <h3 className="text-sm font-semibold">{t.sleepPanel.weatherDrift}</h3>
             </div>
             <p className="text-xs mt-1 leading-relaxed" style={{color: 'var(--text-muted)'}}>
-              Slowly wanders wave swells, wind gusts, and rain intensity over minutes so the coast
-              feels alive.
+              {t.sleepPanel.weatherDriftDesc}
             </p>
           </div>
           <ToggleSwitch
             checked={drift.enabled}
             onChange={() => onDriftChange({...drift, enabled: !drift.enabled})}
-            ariaLabel="Toggle Weather Drift"
+            ariaLabel={t.sleepPanel.toggleDriftAria}
           />
         </div>
 
         <div
           className="mt-3 grid grid-cols-3 gap-1.5 rounded-xl p-1 bg-black/20"
           role="group"
-          aria-label="Weather drift speed"
+          aria-label={t.sleepPanel.driftSpeedAria}
         >
-          {DRIFT_SPEEDS.map((opt) => {
-            const active = drift.speed === opt.id;
+          {DRIFT_SPEED_IDS.map((speedId) => {
+            const active = drift.speed === speedId;
             return (
               <button
-                key={opt.id}
+                key={speedId}
                 type="button"
                 aria-pressed={active}
-                onClick={() => onDriftChange({enabled: true, speed: opt.id})}
+                onClick={() => onDriftChange({enabled: true, speed: speedId})}
                 className="min-h-[40px] rounded-lg text-xs font-medium transition-colors whitespace-nowrap cursor-pointer"
                 style={{
                   backgroundColor: active ? 'var(--surface-elevated)' : 'transparent',
                   color: active ? 'var(--accent)' : 'var(--text-muted)',
                 }}
               >
-                {opt.label}
+                {t.sleepPanel.driftSpeeds[speedId]}
               </button>
             );
           })}
         </div>
       </section>
 
-      {/* Visuals & Android Bedside Display */}
+      {/* Visuals, Language & Android Bedside Display */}
       <section className="pt-5 border-t space-y-4" style={{borderColor: 'var(--border-subtle)'}}>
-        <h3 className="text-sm font-semibold">Visuals &amp; Display</h3>
+        <h3 className="text-sm font-semibold">{t.sleepPanel.visualsAndDisplay}</h3>
 
         {/* Night Mode */}
         <div className="flex items-center justify-between gap-4">
@@ -240,16 +242,16 @@ export const SleepTimerPanel: React.FC<SleepTimerPanelProps> = ({
               ) : (
                 <Sun className="h-4 w-4" style={{color: 'var(--accent)'}} aria-hidden="true" />
               )}
-              <span className="text-sm font-medium">Night Mode Visuals</span>
+              <span className="text-sm font-medium">{t.sleepPanel.nightModeVisuals}</span>
             </div>
             <p className="text-xs mt-0.5" style={{color: 'var(--text-muted)'}}>
-              True-dark OLED sky with moonlit waves and rain, calm stars, and softened lightning.
+              {t.sleepPanel.nightModeDesc}
             </p>
           </div>
           <ToggleSwitch
             checked={visuals.nightMode}
             onChange={() => onVisualsChange({...visuals, nightMode: !visuals.nightMode})}
-            ariaLabel="Toggle Night Mode Visuals"
+            ariaLabel={t.sleepPanel.toggleNightModeAria}
           />
         </div>
 
@@ -258,24 +260,61 @@ export const SleepTimerPanel: React.FC<SleepTimerPanelProps> = ({
           <div className="min-w-0">
             <div className="flex items-center gap-2">
               <Eye className="h-4 w-4" style={{color: 'var(--accent)'}} aria-hidden="true" />
-              <span className="text-sm font-medium">Keep Screen Awake</span>
+              <span className="text-sm font-medium">{t.sleepPanel.keepScreenAwake}</span>
             </div>
             <p className="text-xs mt-0.5" style={{color: 'var(--text-muted)'}}>
               {wakeLockSupported
                 ? wakeLockActive
-                  ? 'Wake lock active while audio plays.'
-                  : 'Prevents screen sleep during bedside listening.'
+                  ? t.sleepPanel.wakeLockActive
+                  : t.sleepPanel.wakeLockSupported
                 : isNativeAndroid
-                  ? 'Managed automatically by Android media session on this device.'
-                  : 'Screen wake lock is not supported in this browser.'}
+                  ? t.sleepPanel.wakeLockNativeAndroid
+                  : t.sleepPanel.wakeLockUnsupported}
             </p>
           </div>
           <ToggleSwitch
             checked={wakeLockEnabled}
             onChange={onWakeLockToggle}
             disabled={!wakeLockSupported}
-            ariaLabel="Toggle Screen Wake Lock"
+            ariaLabel={t.sleepPanel.toggleWakeLockAria}
           />
+        </div>
+
+        {/* Language Selector */}
+        <div className="pt-1 space-y-2.5">
+          <div>
+            <div className="flex items-center gap-2">
+              <Globe className="h-4 w-4" style={{color: 'var(--accent)'}} aria-hidden="true" />
+              <span className="text-sm font-medium">{t.sleepPanel.language}</span>
+            </div>
+            <p className="text-xs mt-0.5" style={{color: 'var(--text-muted)'}}>
+              {t.sleepPanel.languageDesc}
+            </p>
+          </div>
+          <div
+            className="grid grid-cols-2 gap-1.5 rounded-xl p-1 bg-black/20"
+            role="group"
+            aria-label={t.sleepPanel.languageGroupAria}
+          >
+            {LANGUAGE_OPTIONS.map((opt) => {
+              const active = locale === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => setLocale(opt.id)}
+                  className="min-h-[40px] rounded-lg text-xs font-medium transition-colors whitespace-nowrap cursor-pointer"
+                  style={{
+                    backgroundColor: active ? 'var(--surface-elevated)' : 'transparent',
+                    color: active ? 'var(--accent)' : 'var(--text-muted)',
+                  }}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
         </div>
       </section>
     </div>

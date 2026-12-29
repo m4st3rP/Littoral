@@ -1,8 +1,10 @@
 import React from 'react';
 import {WifiOff} from 'lucide-react';
 import {useOnlineStatus} from '../hooks/useOnlineStatus';
+import {useI18n} from '../i18n/I18nContext';
 
 export const OfflineIndicator: React.FC = () => {
+  const {t} = useI18n();
   const isOnline = useOnlineStatus();
 
   if (isOnline) return null;
@@ -19,7 +21,7 @@ export const OfflineIndicator: React.FC = () => {
       }}
     >
       <WifiOff className="h-3.5 w-3.5 shrink-0" style={{color: 'var(--accent)'}} aria-hidden="true" />
-      <span>Offline mode · Local audio engine active</span>
+      <span>{t.offline.banner}</span>
     </div>
   );
 };

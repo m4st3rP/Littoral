@@ -1,4 +1,5 @@
 import React, {useEffect, useRef} from 'react';
+import {useI18n} from '../i18n/I18nContext';
 import {AudioTelemetry, LayerMixMap} from '../types/soundscape';
 
 interface CoastalHorizonCanvasProps {
@@ -51,6 +52,7 @@ export const CoastalHorizonCanvas: React.FC<CoastalHorizonCanvasProps> = ({
   telemetry,
   className = '',
 }) => {
+  const {t} = useI18n();
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
   const stateRef = useRef({
@@ -608,7 +610,7 @@ export const CoastalHorizonCanvas: React.FC<CoastalHorizonCanvasProps> = ({
     <canvas
       ref={canvasRef}
       role="img"
-      aria-label="Adaptive coastal sky and ocean horizon"
+      aria-label={t.horizon.canvasAria}
       className={`block w-full h-full ${className}`}
     />
   );
