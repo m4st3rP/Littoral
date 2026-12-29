@@ -913,18 +913,6 @@ export default function App() {
                     <div className="grid grid-cols-2 gap-1 flex-1 max-w-[152px]">
                       <button
                         type="button"
-                        onClick={() => handleSetAllEnabled(true)}
-                        disabled={activeLayerCount === LAYER_ORDER.length}
-                        className="min-h-[32px] rounded-lg px-2 text-xs font-medium transition-colors hover:bg-white/10 disabled:opacity-40 disabled:cursor-default whitespace-nowrap cursor-pointer"
-                        style={{
-                          backgroundColor: 'var(--surface-elevated)',
-                          color: 'var(--text-primary)',
-                        }}
-                      >
-                        All On
-                      </button>
-                      <button
-                        type="button"
                         onClick={() => handleSetAllEnabled(false)}
                         disabled={activeLayerCount === 0}
                         className="min-h-[32px] rounded-lg px-2 text-xs font-medium transition-colors hover:bg-white/10 disabled:opacity-40 disabled:cursor-default whitespace-nowrap cursor-pointer"
@@ -934,6 +922,18 @@ export default function App() {
                         }}
                       >
                         All Off
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleSetAllEnabled(true)}
+                        disabled={activeLayerCount === LAYER_ORDER.length}
+                        className="min-h-[32px] rounded-lg px-2 text-xs font-medium transition-colors hover:bg-white/10 disabled:opacity-40 disabled:cursor-default whitespace-nowrap cursor-pointer"
+                        style={{
+                          backgroundColor: 'var(--surface-elevated)',
+                          color: 'var(--text-primary)',
+                        }}
+                      >
+                        All On
                       </button>
                     </div>
                   </div>
