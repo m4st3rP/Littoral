@@ -22,7 +22,7 @@ export const LAYER_DESCRIPTORS: Record<SoundLayerId, LayerDescriptor> = {
   waves: {
     id: 'waves',
     name: 'Ocean Waves',
-    subtitle: 'Physically modeled surf, harbor lapping, cliff surges, far-field swells, and hull wake',
+    subtitle: 'Physically modelled surf, harbour lapping, cliff surges, far-field swells, and hull wake',
     calmLabel: 'Lapping Cove',
     moderateLabel: 'Rolling Surf',
     stormyLabel: 'Atlantic Breakers',
@@ -38,7 +38,7 @@ export const LAYER_DESCRIPTORS: Record<SoundLayerId, LayerDescriptor> = {
         character: 'Gentle sandy-slope spilling breakers with lush phase-lagged velvet foam swash',
       },
       c: {
-        label: 'Harbor Lapping',
+        label: 'Harbour Lapping',
         character: 'Sheltered pier & cove water slapping pilings with lively Minnaert bubbles, no roar',
       },
       d: {
@@ -122,8 +122,8 @@ export const LAYER_DESCRIPTORS: Record<SoundLayerId, LayerDescriptor> = {
         character: 'Marram grass Strouhal bands and 4 kHz coastal brush rustle',
       },
       c: {
-        label: 'Headland Draft',
-        character: 'Low cliffside draft, speed-gated cavity howl, and subtle TBL buffeting',
+        label: 'Headland Draught',
+        character: 'Low cliffside draught, speed-gated cavity howl, and subtle TBL buffeting',
       },
     },
   },
@@ -204,7 +204,7 @@ export const LAYER_DESCRIPTORS: Record<SoundLayerId, LayerDescriptor> = {
     name: 'Foghorn',
     subtitle: 'Pneumatic lighthouse diaphones, COLREG ship horns, and maritime steam chimes',
     calmLabel: 'Distant Horn',
-    moderateLabel: 'Harbor Mist',
+    moderateLabel: 'Harbour Mist',
     stormyLabel: 'Storm Warning',
     stormWeight: 0.35,
     variantOrder: ['a', 'b', 'c'],
@@ -215,7 +215,7 @@ export const LAYER_DESCRIPTORS: Record<SoundLayerId, LayerDescriptor> = {
       },
       b: {
         label: 'Supertyfon',
-        character: 'COLREG dual-whistle beating ship horn carrying across harbor fog',
+        character: 'COLREG dual-whistle beating ship horn carrying across harbour fog',
       },
       c: {
         label: 'Steam Chime',
@@ -225,7 +225,7 @@ export const LAYER_DESCRIPTORS: Record<SoundLayerId, LayerDescriptor> = {
   },
   bells: {
     id: 'bells',
-    name: 'Harbor Bells',
+    name: 'Harbour Bells',
     subtitle: 'Wave-rocked 24-mode cast-bronze bell buoys, heavy gong buoys, and channel bells',
     calmLabel: 'Sparse Buoy',
     moderateLabel: 'Swelling Toll',
@@ -235,7 +235,7 @@ export const LAYER_DESCRIPTORS: Record<SoundLayerId, LayerDescriptor> = {
     variants: {
       a: {
         label: 'Bronze Buoy',
-        character: '24-mode cast-bronze harbor bell buoy rocked by incoming sea swell',
+        character: '24-mode cast-bronze harbour bell buoy rocked by incoming sea swell',
       },
       b: {
         label: 'Gong Buoy',
@@ -243,7 +243,7 @@ export const LAYER_DESCRIPTORS: Record<SoundLayerId, LayerDescriptor> = {
       },
       c: {
         label: 'Channel Bell',
-        character: 'Higher-pitched distant fairway buoy bell carried over harbor mist',
+        character: 'Higher-pitched distant fairway buoy bell carried over harbour mist',
       },
     },
   },
@@ -331,8 +331,8 @@ export const BUILT_IN_PRESETS: CoastalPreset[] = [
   },
   {
     id: 'harbor-fog',
-    name: 'Harbor Fog at Dusk',
-    description: 'Calm harbor water lapping the seawall in cool channel mist with diaphone foghorn and bronze buoy.',
+    name: 'Harbour Fog at Dusk',
+    description: 'Calm harbour water lapping the seawall in cool channel mist with diaphone foghorn and bronze buoy.',
     isBuiltIn: true,
     createdAt: 5,
     drift: {enabled: true, speed: 'gentle'},

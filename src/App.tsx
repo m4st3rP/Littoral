@@ -347,7 +347,7 @@ export default function App() {
   );
 
   const handleSetAllLevels = useCallback(
-    (level: 0 | 100) => {
+    (level: 0 | 50 | 100) => {
       setActivePresetId(null);
       nextMixTauRef.current = 0.25;
       setLayers((prev) => {
@@ -357,13 +357,19 @@ export default function App() {
         }
         return next;
       });
-      showToast(level === 0 ? t.toasts.allLevelsMinimised : t.toasts.allLevelsMaximised);
+      showToast(
+        level === 0
+          ? t.toasts.allLevelsMinimised
+          : level === 50
+            ? t.toasts.allLevelsMedium
+            : t.toasts.allLevelsMaximised,
+      );
     },
     [setActivePresetId, setLayers, showToast, t],
   );
 
   const handleSetAllIntensities = useCallback(
-    (intensity: 0 | 100) => {
+    (intensity: 0 | 50 | 100) => {
       setActivePresetId(null);
       nextMixTauRef.current = 0.25;
       setLayers((prev) => {
@@ -374,7 +380,11 @@ export default function App() {
         return next;
       });
       showToast(
-        intensity === 0 ? t.toasts.allIntensitiesMinimised : t.toasts.allIntensitiesMaximised,
+        intensity === 0
+          ? t.toasts.allIntensitiesMinimised
+          : intensity === 50
+            ? t.toasts.allIntensitiesMedium
+            : t.toasts.allIntensitiesMaximised,
       );
     },
     [setActivePresetId, setLayers, showToast, t],
@@ -951,14 +961,14 @@ export default function App() {
                   role="group"
                   aria-label={t.deck.batchControlsAria}
                 >
-                  <div className="rounded-xl bg-black/20 p-1.5 flex items-center justify-between gap-1.5">
+                  <div className="rounded-xl bg-black/20 p-1.5 flex items-center justify-between gap-1.5 sm:flex-col sm:items-stretch sm:gap-1">
                     <span
-                      className="text-[11px] font-medium pl-1.5 shrink-0"
+                      className="text-[11px] font-medium pl-1.5 shrink-0 sm:pl-1"
                       style={{color: 'var(--text-muted)'}}
                     >
                       {t.deck.layersLabel}
                     </span>
-                    <div className="grid grid-cols-2 gap-1 flex-1 max-w-[152px]">
+                    <div className="grid grid-cols-2 gap-1 flex-1 max-w-[180px] sm:max-w-none">
                       <button
                         type="button"
                         onClick={() => handleSetAllEnabled(false)}
@@ -986,18 +996,18 @@ export default function App() {
                     </div>
                   </div>
 
-                  <div className="rounded-xl bg-black/20 p-1.5 flex items-center justify-between gap-1.5">
+                  <div className="rounded-xl bg-black/20 p-1.5 flex items-center justify-between gap-1.5 sm:flex-col sm:items-stretch sm:gap-1">
                     <span
-                      className="text-[11px] font-medium pl-1.5 shrink-0"
+                      className="text-[11px] font-medium pl-1.5 shrink-0 sm:pl-1"
                       style={{color: 'var(--text-muted)'}}
                     >
                       {t.deck.levelsLabel}
                     </span>
-                    <div className="grid grid-cols-2 gap-1 flex-1 max-w-[152px]">
+                    <div className="grid grid-cols-3 gap-1 flex-1 max-w-[180px] sm:max-w-none">
                       <button
                         type="button"
                         onClick={() => handleSetAllLevels(0)}
-                        className="min-h-[32px] rounded-lg px-2 text-xs font-medium transition-colors hover:bg-white/10 whitespace-nowrap cursor-pointer"
+                        className="min-h-[32px] rounded-lg px-1.5 text-xs font-medium transition-colors hover:bg-white/10 whitespace-nowrap cursor-pointer"
                         style={{
                           backgroundColor: 'var(--surface-elevated)',
                           color: 'var(--text-muted)',
@@ -1007,8 +1017,21 @@ export default function App() {
                       </button>
                       <button
                         type="button"
+                        onClick={() => handleSetAllLevels(50)}
+                        title={t.deck.allLevelsMediumAria}
+                        aria-label={t.deck.allLevelsMediumAria}
+                        className="min-h-[32px] rounded-lg px-1.5 text-xs font-medium transition-colors hover:bg-white/10 whitespace-nowrap cursor-pointer"
+                        style={{
+                          backgroundColor: 'var(--surface-elevated)',
+                          color: 'var(--text-primary)',
+                        }}
+                      >
+                        {t.deck.med}
+                      </button>
+                      <button
+                        type="button"
                         onClick={() => handleSetAllLevels(100)}
-                        className="min-h-[32px] rounded-lg px-2 text-xs font-medium transition-colors hover:bg-white/10 whitespace-nowrap cursor-pointer"
+                        className="min-h-[32px] rounded-lg px-1.5 text-xs font-medium transition-colors hover:bg-white/10 whitespace-nowrap cursor-pointer"
                         style={{
                           backgroundColor: 'var(--surface-elevated)',
                           color: 'var(--text-primary)',
@@ -1019,18 +1042,18 @@ export default function App() {
                     </div>
                   </div>
 
-                  <div className="rounded-xl bg-black/20 p-1.5 flex items-center justify-between gap-1.5">
+                  <div className="rounded-xl bg-black/20 p-1.5 flex items-center justify-between gap-1.5 sm:flex-col sm:items-stretch sm:gap-1">
                     <span
-                      className="text-[11px] font-medium pl-1.5 shrink-0"
+                      className="text-[11px] font-medium pl-1.5 shrink-0 sm:pl-1"
                       style={{color: 'var(--text-muted)'}}
                     >
                       {t.deck.intensityLabel}
                     </span>
-                    <div className="grid grid-cols-2 gap-1 flex-1 max-w-[152px]">
+                    <div className="grid grid-cols-3 gap-1 flex-1 max-w-[180px] sm:max-w-none">
                       <button
                         type="button"
                         onClick={() => handleSetAllIntensities(0)}
-                        className="min-h-[32px] rounded-lg px-2 text-xs font-medium transition-colors hover:bg-white/10 whitespace-nowrap cursor-pointer"
+                        className="min-h-[32px] rounded-lg px-1.5 text-xs font-medium transition-colors hover:bg-white/10 whitespace-nowrap cursor-pointer"
                         style={{
                           backgroundColor: 'var(--surface-elevated)',
                           color: 'var(--text-muted)',
@@ -1040,8 +1063,21 @@ export default function App() {
                       </button>
                       <button
                         type="button"
+                        onClick={() => handleSetAllIntensities(50)}
+                        title={t.deck.allIntensitiesMediumAria}
+                        aria-label={t.deck.allIntensitiesMediumAria}
+                        className="min-h-[32px] rounded-lg px-1.5 text-xs font-medium transition-colors hover:bg-white/10 whitespace-nowrap cursor-pointer"
+                        style={{
+                          backgroundColor: 'var(--surface-elevated)',
+                          color: 'var(--text-primary)',
+                        }}
+                      >
+                        {t.deck.med}
+                      </button>
+                      <button
+                        type="button"
                         onClick={() => handleSetAllIntensities(100)}
-                        className="min-h-[32px] rounded-lg px-2 text-xs font-medium transition-colors hover:bg-white/10 whitespace-nowrap cursor-pointer"
+                        className="min-h-[32px] rounded-lg px-1.5 text-xs font-medium transition-colors hover:bg-white/10 whitespace-nowrap cursor-pointer"
                         style={{
                           backgroundColor: 'var(--surface-elevated)',
                           color: 'var(--text-primary)',

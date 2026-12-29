@@ -10,7 +10,7 @@
 **Recommendation: Do not migrate Littoral's audio engine to WebAssembly right now.**
 
 1. **Much of Littoral already runs in native browser C++.** The 3.6 s stereo Dark Velvet Noise convolution reverb (`ConvolverNode`), master dynamics compressor, ~30 `BiquadFilterNode`s, stereo panners, continuous noise beds, and sporadic event graphs (`sporadicSynths.ts`: thunder, foghorns, wave crashes) execute inside Chromium/WebKit's native C++ audio engine.
-2. **Pure TypeScript worklet optimizations recover substantial headroom with zero toolchain cost.** Applying targeted TS/DSP optimizations (bell idle sleep below -120 dB, normalized half-turn parabolic sine/cosine in bubble and gravel oscillators, Padé rational `fastTanh`, RK4 common-subexpression elimination, and lazy fallback buffers with `xorshift32` synthesis) reduced **worst-case 9-layer peak CPU by 27.4%** (20.1% → 14.6% of the 2.67 ms quantum budget) and cut **cold startup buffer generation by 43.7%** (459 ms → 259 ms).
+2. **Pure TypeScript worklet optimisations recover substantial headroom with zero toolchain cost.** Applying targeted TS/DSP optimisations (bell idle sleep below -120 dB, normalised half-turn parabolic sine/cosine in bubble and gravel oscillators, Padé rational `fastTanh`, RK4 common-subexpression elimination, and lazy fallback buffers with `xorshift32` synthesis) reduced **worst-case 9-layer peak CPU by 27.4%** (20.1% → 14.6% of the 2.67 ms quantum budget) and cut **cold startup buffer generation by 43.7%** (459 ms → 259 ms).
 3. **Revisit a Hybrid Rust + WASM SIMD128 worklet core only if** field profiling on budget Android devices (screen-off Capacitor WebView playback) still shows audio underruns or unacceptable overnight battery draw, **or** if Littoral expands to share one native DSP core across Web, native Android (Oboe/JNI), and iOS (AVAudioEngine), or adds much heavier per-sample DSP (binaural HRTF, FDN reverb, physical waveguide surf).
 
 ---
@@ -29,13 +29,13 @@ Because the custom DSP is already isolated inside two zero-allocation, Structure
 
 ---
 
-## 3. Empirical Benchmarks (Before vs. After TypeScript Optimizations)
+## 3. Empirical Benchmarks (Before vs. After TypeScript Optimisations)
 
-All measurements were taken on Node 22 (V8) at **48 kHz** with a **128-sample render quantum** (**2,666.7 µs** real-time budget per quantum), running 3,750 quanta (10 s of continuous audio) after JIT warmup. Post-optimization timings were measured on Rolldown-bundled ESM modules matching Vite's `?worker&url` production worklet output.
+All measurements were taken on Node 22 (V8) at **48 kHz** with a **128-sample render quantum** (**2,666.7 µs** real-time budget per quantum), running 3,750 quanta (10 s of continuous audio) after JIT warmup. Post-optimisation timings were measured on Rolldown-bundled ESM modules matching Vite's `?worker&url` production worklet output.
 
 ### Real-Time Quantum Render Cost (48 kHz, 128 samples)
 
-| Workload | Baseline TS (µs / % RT) | Optimized Bundled TS (µs / % RT) | Delta |
+| Workload | Baseline TS (µs / % RT) | Optimised Bundled TS (µs / % RT) | Delta |
 |---|---:|---:|---:|
 | **Typical preset** (waves + rain + wind) | 116.9 µs (4.38%) | **92.3 µs (3.46%)** | **-21.0%** |
 | **`liquid.worklet.ts` (100% stress)** | 149.1 µs (5.59%) | **110.7 µs (4.15%)** | **-25.8%** |
@@ -45,15 +45,15 @@ All measurements were taken on Node 22 (V8) at **48 kHz** with a **128-sample re
 | **`coastalActors.worklet.ts` steady** (wind + gravel + bell) | 219.5 µs (8.23%) | **173.5 µs (6.51%)** | **-21.0%** |
 | ↳ Wind (100% intensity, all sub-layers) | 69.3 µs (2.60%) | **63.5 µs (2.38%)** | -8.4% |
 | ↳ Gravel (100% exposed backwash drag) | 82.3 µs (3.08%) | **55.0 µs (2.06%)** | **-33.2% (1.50×)** |
-| ↳ Harbor bell ringing (24 Gold–Rader modes) | 89.0 µs (3.34%) | **32.8 µs (1.23%)** | **-63.1% (2.71×)** |
-| ↳ Harbor bell idle (enabled, between strikes) | 89.0 µs (3.34%) | **20.6 µs (0.77%)** | **-76.9% (4.32×)** |
+| ↳ Harbour bell ringing (24 Gold–Rader modes) | 89.0 µs (3.34%) | **32.8 µs (1.23%)** | **-63.1% (2.71×)** |
+| ↳ Harbour bell idle (enabled, between strikes) | 89.0 µs (3.34%) | **20.6 µs (0.77%)** | **-76.9% (4.32×)** |
 | ↳ 4× simultaneous Mindlin RK4 gulls | 153.6 µs (5.76%) | **136.6 µs (5.12%)** | -11.1% |
 | **`coastalActors.worklet.ts` peak** (+4 gulls) | 386.6 µs (14.50%) | **278.4 µs (10.44%)** | **-28.0%** |
 | **Combined 100% worst-case peak** | **535.8 µs (20.09%)** | **389.0 µs (14.59%)** | **-27.4% (1.38×)** |
 
 ### Cold Startup Buffer Synthesis (`buildAudioBuffers()` at 48 kHz)
 
-| Path | Baseline TS | Optimized TS | Delta |
+| Path | Baseline TS | Optimised TS | Delta |
 |---|---:|---:|---:|
 | Standard AudioWorklet startup (fallbacks deferred) | 459.3 ms | **258.7 ms** | **-43.7% (-200.6 ms)** |
 | Fallback path (`velvetFoam` + `sparseRain` accessed) | 459.3 ms | **349.6 ms** | **-23.9% (-109.7 ms)** |
@@ -73,7 +73,7 @@ On budget/mid-range Android devices running Capacitor WebView with the screen of
 1. **4× Mindlin RK4 Gull Syrinx (currently 136.6 µs — now the #1 hotspot):** Tight 4-stage × 3–5 substep ODE loops with Hermite Doppler interpolation. Rust/C++ `f32`/`f64` code with hardware FMA, zero bounds checks, and zero JIT warmup/deopt jitter on the first gull call of a session would cut this roughly 2.5×–3.5×.
 2. **24-Mode Bronze Bell Buoy (currently 32.8 µs ringing):** 24 independent coupled-form resonators map cleanly onto 6 `f32x4` WASM SIMD128 lanes (~2.5×–3× faster when actively ringing).
 3. **Wind & Gravel SVF Banks (currently 118.5 µs combined):** Replacing JS `SvfState` objects with flat SoA linear memory and processing stereo L/R filter pairs in SIMD lanes gives ~2×–3× speedup.
-4. **Minnaert Bubble Pools (currently 88.1 µs combined max):** Vectorizing 4 bubble voices per SIMD128 lane eliminates scalar loop overhead.
+4. **Minnaert Bubble Pools (currently 88.1 µs combined max):** Vectorising 4 bubble voices per SIMD128 lane eliminates scalar loop overhead.
 
 ### Where WASM Is Counterproductive
 
@@ -96,23 +96,23 @@ On budget/mid-range Android devices running Capacitor WebView with the screen of
 
 | Option | Real-Time CPU | Startup / Bundle | Build & Test Complexity | Verdict |
 |---|---|---|---|---|
-| **A. Optimized TypeScript AudioWorklets *(Implemented)*** | **~1.4× faster peak; 2.7×–4.3× faster bell; 1.6×–1.9× faster bubbles** | **-201 ms faster cold start**, +0 KB | None (100% TS + Vitest) | **Chosen now** |
+| **A. Optimised TypeScript AudioWorklets *(Implemented)*** | **~1.4× faster peak; 2.7×–4.3× faster bell; 1.6×–1.9× faster bubbles** | **-201 ms faster cold start**, +0 KB | None (100% TS + Vitest) | **Chosen now** |
 | **B. Hybrid WASM (Rust + SIMD128 for the 2 worklets only)** | Additional ~2×–3× on worklets; zero JIT deopt jitter | +25–60 KB `.wasm` | Medium (Rust toolchain + JS glue + SIMD fallback + PWA glob) | **Trigger only on mobile evidence or heavier DSP** |
 | **C. Monolithic WASM Engine (replace Web Audio graph)** | Mixed (worse/heavier for 3.6 s convolution reverb) | +150–400 KB `.wasm` | High (rebuilds Web Audio nodes) | **Only if building a shared native Android Oboe / iOS engine or offline WAV export** |
 
 ### Concrete Triggers to Revisit Option B (Hybrid WASM)
 
-1. Real-device profiling on a low-end Android phone (Capacitor APK, screen off, sleep timer active) records Web Audio underruns or >5%/hr audio-attributed battery drain under the optimized TS engine.
+1. Real-device profiling on a low-end Android phone (Capacitor APK, screen off, sleep timer active) records Web Audio underruns or >5%/hr audio-attributed battery drain under the optimised TS engine.
 2. Future roadmap adds CPU-heavy per-sample DSP that cannot leverage native Web Audio nodes (e.g., head-tracked binaural HRTF, physical FDTD/waveguide surf, or >8 simultaneous RK4 physical bird/animal voices).
 3. Littoral moves off WebView audio on mobile to a shared native Rust/C++ core (Android Oboe / iOS AVAudioEngine) where WASM becomes a free compilation target for the web build.
 
 ---
 
-## 6. Summary of Applied TypeScript Optimizations
+## 6. Summary of Applied TypeScript Optimisations
 
 Implemented in this study:
 
 - **`src/audio/dspMath.ts`:** Added `fastTanh` (Padé (5,4) rational approximation clamped to `[-1, 1]`, max error < 0.002 across the real line and < 0.00003 for `|x| <= 2`) and `fastSinHalfTurn` / `fastCosHalfTurn` (refined parabolic trig on `[-1, 1]` half-turns, max error < 0.0012 / ~-59 dB THD).
 - **`src/audio/worklets/liquid.worklet.ts`:** Replaced per-sample `Math.sin()` across the 20-voice wave bubble pool, 48-voice puddle bubble + click pool, and 16-voice puddle drop pool with `fastSinHalfTurn`, compacted phase accumulators to `Float32Array`, added pool-cleared early exits, and hoisted hot typed arrays out of the 128-sample loop.
-- **`src/audio/worklets/coastalActors.worklet.ts`:** Added automatic **-120 dB idle sleep** for the 24-mode harbor bell bank (while keeping the 200 Hz wave-roll ODE running to wake immediately on strikes), hoisted bell modal arrays and split the non-impulse fast path, replaced `Math.tanh` and gravel `Math.cos` calls with `fastTanh` / `fastCosHalfTurn`, and applied common-subexpression elimination inside the 4-stage RK4 Mindlin gull syrinx substep loop.
-- **`src/audio/buffers.ts` & `src/audio/CoastalAudioEngine.ts`:** Replaced ~8M per-sample `Math.random()` calls in buffer builders with a session-seeded local `xorshift32` PRNG, converted `velvetFoam` and `sparseRain` fallback buffers into lazy memoized getters so they are never allocated when `liquidWorklet` loads, and reordered startup so worklet loading completes (and checks cancellation) before synchronous buffer synthesis.
+- **`src/audio/worklets/coastalActors.worklet.ts`:** Added automatic **-120 dB idle sleep** for the 24-mode harbour bell bank (while keeping the 200 Hz wave-roll ODE running to wake immediately on strikes), hoisted bell modal arrays and split the non-impulse fast path, replaced `Math.tanh` and gravel `Math.cos` calls with `fastTanh` / `fastCosHalfTurn`, and applied common-subexpression elimination inside the 4-stage RK4 Mindlin gull syrinx substep loop.
+- **`src/audio/buffers.ts` & `src/audio/CoastalAudioEngine.ts`:** Replaced ~8M per-sample `Math.random()` calls in buffer builders with a session-seeded local `xorshift32` PRNG, converted `velvetFoam` and `sparseRain` fallback buffers into lazy memoised getters so they are never allocated when `liquidWorklet` loads, and reordered startup so worklet loading completes (and checks cancellation) before synchronous buffer synthesis.

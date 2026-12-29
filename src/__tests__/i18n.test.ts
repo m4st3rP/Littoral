@@ -81,6 +81,44 @@ describe('i18n German and English translation catalogs', () => {
     expect(getTranslations('de')).toBe(DE_TRANSLATIONS);
     expect(getTranslations('en')).toBe(EN_TRANSLATIONS);
   });
+
+  it('uses British English spelling with -ise endings across all English UI texts', () => {
+    const collected: string[] = [];
+    const visit = (value: unknown): void => {
+      if (typeof value === 'string') {
+        collected.push(value);
+      } else if (typeof value === 'function') {
+        // Exercise string-returning template functions with sample inputs
+        const fn = value as (...args: unknown[]) => unknown;
+        const sample =
+          fn.length === 2
+            ? fn(3, 9)
+            : fn('Ocean Waves');
+        if (typeof sample === 'string') {
+          collected.push(sample);
+        }
+      } else if (value && typeof value === 'object') {
+        for (const entry of Object.values(value)) {
+          visit(entry);
+        }
+      }
+    };
+    visit(EN_TRANSLATIONS);
+
+    const usSpellingPattern =
+      /\b(harbors?|colors?|modeled|modeling|canceled|canceling|drafts?|artifacts?|grays?|centers?|meters?|synthesiz\w*|minimiz\w*|maximiz\w*|normaliz\w*|optimiz\w*|customiz\w*|localiz\w*|visualiz\w*|initializ\w*|synchroniz\w*|organiz\w*|utiliz\w*)\b/i;
+
+    for (const text of collected) {
+      expect(text, `Unexpected US English spelling in "${text}"`).not.toMatch(usSpellingPattern);
+    }
+
+    expect(EN_TRANSLATIONS.layers.bells.name).toBe('Harbour Bells');
+    expect(EN_TRANSLATIONS.layers.waves.variants.c?.label).toBe('Harbour Lapping');
+    expect(EN_TRANSLATIONS.layers.wind.variants.c?.label).toBe('Headland Draught');
+    expect(EN_TRANSLATIONS.builtInPresets['harbor-fog'].name).toBe('Harbour Fog at Dusk');
+    expect(EN_TRANSLATIONS.toasts.allLevelsMinimised).toContain('minimised');
+    expect(EN_TRANSLATIONS.toasts.allLevelsMaximised).toContain('maximised');
+  });
 });
 
 describe('locale detection and storage recovery', () => {

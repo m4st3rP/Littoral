@@ -1,18 +1,18 @@
 # Littoral — Coastal Soundscape Studio
 
-An offline-first procedural coastal soundscape generator built as a Progressive Web App (PWA) with React, TypeScript, Tailwind CSS, and the Web Audio API. Littoral synthesizes eight non-repeating coastal sound layers in real time—requiring zero external audio samples or external network requests—paired with a native-refresh-rate horizon canvas, adaptive weather themes, OLED Night Mode, and Android APK packaging support.
+An offline-first procedural coastal soundscape generator built as a Progressive Web App (PWA) with React, TypeScript, Tailwind CSS, and the Web Audio API. Littoral synthesises eight non-repeating coastal sound layers in real time—requiring zero external audio samples or external network requests—paired with a native-refresh-rate horizon canvas, adaptive weather themes, OLED Night Mode, and Android APK packaging support.
 
 ---
 
 ## Features
 
-- **Real-Time Procedural Web Audio Engine** — Zero pre-recorded audio loops. Uses dual off-thread `AudioWorklet`s, prime-length decorrelated stereo noise buffers, stochastic event scheduling, Dark Velvet Noise convolution reverb, and physical modeling for continuous, non-repeating ocean acoustics.
+- **Real-Time Procedural Web Audio Engine** — Zero pre-recorded audio loops. Uses dual off-thread `AudioWorklet`s, prime-length decorrelated stereo noise buffers, stochastic event scheduling, Dark Velvet Noise convolution reverb, and physical modelling for continuous, non-repeating ocean acoustics.
 - **8 Sound Layers × 3 Variants Each** — Independently toggle each layer, balance its mix level (`0–100%`), adjust its calm-to-stormy intensity (`0–100%`), switch between three distinct acoustic engines (`A`, `B`, `C`), and audition intermittent layers on demand.
 - **Master Coast Intensity Sweep** — A single macro slider proportionally guides all active layers from *Calm Shore* to *Heavy Storm*, driving both the DSP engine and the adaptive UI palette.
 - **Organic Weather Drift** — Optional slow modulation using incommensurate curves per layer (`Gentle`, `Natural`, or `Dramatic`) so swells, gusts, and showers evolve naturally over time.
-- **6 Built-In Presets + Custom Mixes** — Includes *Glass-Calm Dawn*, *Pebble Cove Drizzle*, *Harbor Fog at Dusk*, *North Atlantic Squall*, *Midnight Pier*, and *Headland Gale*. Save and delete custom mixes locally in `localStorage`.
+- **6 Built-In Presets + Custom Mixes** — Includes *Glass-Calm Dawn*, *Pebble Cove Drizzle*, *Harbour Fog at Dusk*, *North Atlantic Squall*, *Midnight Pier*, and *Headland Gale*. Save and delete custom mixes locally in `localStorage`.
 - **Native-Refresh Horizon Canvas** — Runs at your display's native refresh rate (`60Hz`–`144Hz`) using delta-time physics, batched canvas rendering, and live audio telemetry (wave crests, receding backwash, wind gusts, rain particles, and sheet lightning). Respects `prefers-reduced-motion`.
-- **Adaptive Sky & OLED Night Mode** — Automatically shifts colors with storm intensity, or locks to a true-dark OLED palette with moonlit waves, calm stars, and softened lightning for bedside listening.
+- **Adaptive Sky & OLED Night Mode** — Automatically shifts colours with storm intensity, or locks to a true-dark OLED palette with moonlit waves, calm stars, and softened lightning for bedside listening.
 - **Sleep Timer & Bedside Controls** — Quick presets (`15m`, `30m`, `45m`, `60m`, `90m`) or custom durations (`1–480 min`), `+10 min` extension, and a smooth 60-second exponential fade-out. Integrates with the Media Session API (lock-screen play/pause and preset cycling) and Screen Wake Lock API.
 - **100% Offline PWA & Android Ready** — Self-hosted fonts (`@fontsource/*`) and all web assets pre-cached via `vite-plugin-pwa` (Workbox) with standalone manifest, maskable icons, and pre-configured Capacitor + native Android foreground media service support.
 
@@ -25,11 +25,11 @@ An offline-first procedural coastal soundscape generator built as a Progressive 
 | **Ocean Waves** | Lapping Cove → Atlantic Breakers | Hydro-Acoustic | Spilling Beach | Original Surf |
 | **Coastal Rain** | Sea Mist → Squall Downpour | Open Shower | Canopy Foliage | Wood Deck |
 | **Rain Puddles** | Sparse Drips → Flooded Pools | Tide Pool | Deep Puddles | Eaves & Drips |
-| **Shoreline Wind** | Light Breeze → Headland Gale | Open Breeze | Dune Foliage | Headland Draft |
+| **Shoreline Wind** | Light Breeze → Headland Gale | Open Breeze | Dune Foliage | Headland Draught |
 | **Distant Thunder** | Far Rumble → Close Storm | Storm Cell | Close Crack | Inversion Roll |
 | **Seagulls & Birds** | Quiet Calls → Wind-Swept | Herring Gulls | Flock & Alarm | Distant Shore |
 | **Shoreline Gravel** | Fine Shingle → Heavy Cobbles | Shingle Wash | Pebble Beach | Cove Cobbles |
-| **Foghorn & Harbor Bells** | Sparse Buoy → Storm Warning | Type F2T & Buoy | Supertyfon & Gong | Steam & Far Horn |
+| **Foghorn & Harbour Bells** | Sparse Buoy → Storm Warning | Type F2T & Buoy | Supertyfon & Gong | Steam & Far Horn |
 
 ---
 
@@ -70,7 +70,7 @@ npm run dev
 | `npm run preview` | Locally previews the production build from `dist/`. |
 | `npm run lint` | Runs strict TypeScript type-checking (`tsc --noEmit`). |
 | `npm test` | Runs Vitest unit tests (`vitest run`). |
-| `npm run clean` | Removes build artifacts (`dist/`). |
+| `npm run clean` | Removes build artefacts (`dist/`). |
 
 ### Subpath Deployments
 
@@ -104,7 +104,7 @@ npm run build -- --base=/your-subpath/
 │   ├── audio/
 │   │   ├── CoastalAudioEngine.ts  # Orchestrator, continuous graph & stochastic scheduler
 │   │   ├── buffers.ts             # Decorrelated noise buffers, curves & DVN reverb impulse
-│   │   ├── sporadicSynths.ts      # Discrete event synthesizers (thunder, foghorns, drops, crashes)
+│   │   ├── sporadicSynths.ts      # Discrete event synthesisers (thunder, foghorns, drops, crashes)
 │   │   └── worklets/
 │   │       ├── coastalActors.worklet.ts # Typed AudioWorklet: wind, gravel, bell buoy, gull syrinx
 │   │       ├── liquid.worklet.ts        # Typed AudioWorklet: velvet foam, sparse rain, bubbles

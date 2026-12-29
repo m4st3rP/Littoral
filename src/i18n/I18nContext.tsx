@@ -100,7 +100,7 @@ export const I18nProvider: React.FC<{children: React.ReactNode}> = ({children}) 
 
   useEffect(() => {
     if (typeof document !== 'undefined') {
-      document.documentElement.lang = locale;
+      document.documentElement.lang = locale === 'en' ? 'en-GB' : locale;
       document.title = t.meta.documentTitle;
     }
   }, [locale, t]);

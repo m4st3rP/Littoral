@@ -75,7 +75,10 @@ export interface TranslationCatalog {
     levelsLabel: string;
     intensityLabel: string;
     min: string;
+    med: string;
     max: string;
+    allLevelsMediumAria: string;
+    allIntensitiesMediumAria: string;
   };
   layerRow: {
     muted: string;
@@ -190,8 +193,10 @@ export interface TranslationCatalog {
     allLayersEnabled: string;
     allLayersDisabled: string;
     allLevelsMinimised: string;
+    allLevelsMedium: string;
     allLevelsMaximised: string;
     allIntensitiesMinimised: string;
+    allIntensitiesMedium: string;
     allIntensitiesMaximised: string;
     loadedPreset: (name: string) => string;
     savedPreset: (name: string) => string;
