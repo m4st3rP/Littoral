@@ -293,4 +293,54 @@ describe('AudioWorklet processors (real-time DSP process loops)', () => {
     }
     expect(strikeEnergy).toBeGreaterThan(0);
   });
+
+  it('keeps Shoreline Wind gentle at 0% intensity compared to 50% across all wind variants', () => {
+    for (const variant of [0, 1, 2]) {
+      const calmProc = new LittoralActorsProcessor();
+      const midProc = new LittoralActorsProcessor();
+      const calmOuts = Array.from({length: 4}, () => [
+        new Float32Array(128),
+        new Float32Array(128),
+      ]);
+      const midOuts = Array.from({length: 4}, () => [
+        new Float32Array(128),
+        new Float32Array(128),
+      ]);
+
+      const calmParams = makeParamRecord(ACTORS_WORKLET_PARAM_DESCRIPTORS, {
+        windEnabled: 1,
+        windIntensity: 0,
+        windVariant: variant,
+        windDuck: 1,
+      });
+      const midParams = makeParamRecord(ACTORS_WORKLET_PARAM_DESCRIPTORS, {
+        windEnabled: 1,
+        windIntensity: 0.5,
+        windVariant: variant,
+        windDuck: 1,
+      });
+
+      // Warm up smoothing gates (~0.25 s) before measuring RMS over ~0.5 s
+      let calmSq = 0;
+      let midSq = 0;
+      const warmupBlocks = 90;
+      const measureBlocks = 180;
+      for (let b = 0; b < warmupBlocks + measureBlocks; b++) {
+        calmProc.process([], calmOuts, calmParams);
+        midProc.process([], midOuts, midParams);
+        if (b >= warmupBlocks) {
+          for (let i = 0; i < 128; i++) {
+            calmSq += calmOuts[0][0][i] ** 2 + calmOuts[0][1][i] ** 2;
+            midSq += midOuts[0][0][i] ** 2 + midOuts[0][1][i] ** 2;
+          }
+        }
+      }
+
+      const calmRms = Math.sqrt(calmSq / (measureBlocks * 256));
+      const midRms = Math.sqrt(midSq / (measureBlocks * 256));
+      expect(midRms).toBeGreaterThan(0);
+      // 0% intensity wind should sit at least ~14 dB below 50% intensity
+      expect(calmRms / midRms).toBeLessThan(0.2);
+    }
+  });
 });

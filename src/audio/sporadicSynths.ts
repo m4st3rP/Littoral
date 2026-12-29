@@ -60,7 +60,10 @@ export function spawnPlungingWaveCrash(
   const isSpilling = variant === 'b';
   const isRocky = variant === 'd';
   const powerVar = 0.52 + Math.random() * 0.85; // Natural +/-8 dB crash-to-crash variation
-  const strength = Math.min(1.25, wave.amplitude * (0.35 + intensity * 0.75) * powerVar);
+  const strength = Math.min(
+    1.25,
+    wave.amplitude * (0.06 + Math.pow(intensity, 0.85) * 1.2) * powerVar,
+  );
 
   const panner = ctx.createStereoPanner();
   panner.pan.setValueAtTime(wave.panStart, time);
@@ -748,30 +751,34 @@ export function spawnThunderEvent(
   const basePan = (Math.random() - 0.5) * (distKm > 4 ? 0.75 : 1.15);
 
   const isoCrackLp = Math.max(220, Math.min(6200, 5600 * Math.exp(-distKm * 0.52)));
+  // Few (1969) weak-shock N-wave period broadening: tau(r) = tau0 * (r / R_c)^(1/4)
+  const tauMs = Math.max(6.5, Math.min(26, 8.0 * Math.pow(Math.max(0.18, distKm) / 0.2, 0.25)));
+  const shockRate = Math.max(0.3, Math.min(1.25, 8.0 / tauMs));
 
-  // --- STAGE 1: Pre-Strike Electrical Leader Crackle (< 0.85 km) & Multi-Stroke Claps ---
-  if (distKm < 0.85 && variant !== 'c') {
+  // --- STAGE 1A: Pre-Strike Electrical Leader Crackle (close flashes < 1.15-1.45 km) ---
+  if (variant !== 'c' && (distKm < 1.15 || (variant === 'b' && distKm < 1.45))) {
     const prePanner = ctx.createStereoPanner();
     prePanner.pan.value = basePan;
     prePanner.connect(destination);
 
-    const crackles = 3 + Math.floor(Math.random() * 4);
-    const leaderSpan = 0.035 + Math.random() * 0.075;
+    const crackles = 4 + Math.floor(Math.random() * 4);
+    const leaderSpan = 0.025 + Math.random() * 0.095;
+    const leaderDistScale = Math.max(0.25, 1.25 - distKm * 0.65);
     let pendingCrackles = crackles;
 
     for (let c = 0; c < crackles; c++) {
-      const onset = Math.max(time + 0.01, start - leaderSpan + (c / crackles) * leaderSpan * 0.9);
+      const onset = Math.max(time + 0.008, start - leaderSpan + (c / crackles) * leaderSpan * 0.92);
       const src = ctx.createBufferSource();
       src.buffer = buffers.white;
       const bp = ctx.createBiquadFilter();
       bp.type = 'bandpass';
-      bp.frequency.value = 2600 + Math.random() * 3800;
-      bp.Q.value = 2.6 + Math.random() * 2.4;
+      bp.frequency.value = 2200 + Math.random() * 5600;
+      bp.Q.value = 2.2 + Math.random() * 2.4;
       const g = ctx.createGain();
-      const peak = (0.08 + Math.random() * 0.14) * (1 - distKm) * (0.65 + intensity * 0.5);
+      const peak = (0.09 + Math.random() * 0.14) * leaderDistScale * (0.65 + intensity * 0.5);
       g.gain.setValueAtTime(0.0001, onset);
-      g.gain.linearRampToValueAtTime(peak, onset + 0.0018);
-      g.gain.exponentialRampToValueAtTime(0.0001, onset + 0.014 + Math.random() * 0.014);
+      g.gain.linearRampToValueAtTime(peak, onset + 0.0014);
+      g.gain.exponentialRampToValueAtTime(0.0001, onset + 0.012 + Math.random() * 0.014);
 
       src.connect(bp);
       bp.connect(g);
@@ -791,46 +798,145 @@ export function spawnThunderEvent(
     }
   }
 
-  // Multi-stroke claps stepping downward in frequency
-  if (distKm < 4.8 && variant !== 'c') {
-    const strokes = Math.random() < 0.62 ? (Math.random() < 0.55 ? 2 : 1) : 3;
-    for (let s = 0; s < strokes; s++) {
-      const onset = start + s * (0.14 + Math.random() * 0.24);
-      const isEven = s % 2 === 0;
+  // --- STAGE 1B: Physical N-Wave Primary Claps & Broadband Ripping Crack ---
+  // Empirical lightning flash structure: dominant primary clap (>40% peak amplitude, ~102 Hz core),
+  // optional rapid return-stroke snap (55-140 ms), and optional second broadside clap (0.85-2.25 s).
+  const claps: Array<{offset: number; scale: number; freqMult: number}> = [
+    {offset: 0, scale: 1.0, freqMult: 1.0},
+  ];
+  if (variant !== 'c' && Math.random() < (variant === 'b' ? 0.65 : 0.48) * (0.65 + intensity * 0.45)) {
+    claps.push({
+      offset: 0.055 + Math.random() * 0.085,
+      scale: 0.62,
+      freqMult: 0.88,
+    });
+  }
+  if (variant !== 'c' && Math.random() < 0.48) {
+    claps.push({
+      offset: 0.85 + Math.random() * 1.4,
+      scale: 0.68,
+      freqMult: 0.78,
+    });
+  }
+
+  const shockDistScale = Math.max(0.32, Math.min(1.18, 1.18 - distKm * 0.14));
+  for (let ci = 0; ci < claps.length; ci++) {
+    const clap = claps[ci];
+    const onset = start + clap.offset;
+    const clapPan = Math.max(-0.85, Math.min(0.85, basePan + (Math.random() - 0.5) * 0.14));
+
+    // 1. Wright-Medendorp / Few N-wave shock impulse stretched by playbackRate = 8.0 / tauMs
+    const shockSrc = ctx.createBufferSource();
+    shockSrc.buffer = buffers.thunderShock;
+    const rate = Math.max(0.28, shockRate * (0.93 + Math.random() * 0.14) * clap.freqMult);
+    shockSrc.playbackRate.setValueAtTime(rate, onset);
+
+    const shockHp = ctx.createBiquadFilter();
+    shockHp.type = 'highpass';
+    shockHp.frequency.value = 30;
+    shockHp.Q.value = 0.707;
+
+    const clapBody = ctx.createBiquadFilter();
+    clapBody.type = 'peaking';
+    clapBody.frequency.value = Math.max(58, (102 + (Math.random() - 0.5) * 44) * clap.freqMult);
+    clapBody.Q.value = 1.1;
+    clapBody.gain.value = 4.5;
+
+    const shockLp = ctx.createBiquadFilter();
+    shockLp.type = 'lowpass';
+    shockLp.frequency.value = Math.max(150, Math.min(6400, isoCrackLp * 1.15 * clap.freqMult));
+    shockLp.Q.value = 0.65;
+
+    const shockDrive = ctx.createWaveShaper();
+    shockDrive.curve = buffers.brassCurve;
+
+    const shockGain = ctx.createGain();
+    const shockPeak =
+      (variant === 'b' ? 0.96 : variant === 'c' ? 0.34 : 0.76) *
+      (0.65 + intensity * 0.52) *
+      clap.scale *
+      shockDistScale;
+    const playDur = buffers.thunderShock.duration / rate;
+    shockGain.gain.setValueAtTime(0.0001, onset);
+    shockGain.gain.linearRampToValueAtTime(shockPeak, onset + 0.0012);
+    shockGain.gain.setValueAtTime(shockPeak, onset + Math.max(0.005, playDur * 0.85));
+    shockGain.gain.exponentialRampToValueAtTime(0.0001, onset + playDur + 0.02);
+
+    const shockPan = ctx.createStereoPanner();
+    shockPan.pan.value = clapPan;
+
+    shockSrc.connect(shockHp);
+    shockHp.connect(clapBody);
+    clapBody.connect(shockLp);
+    shockLp.connect(shockDrive);
+    shockDrive.connect(shockGain);
+    shockGain.connect(shockPan);
+    shockPan.connect(destination);
+    bindScheduledCleanup(
+      shockSrc,
+      () => {
+        shockSrc.disconnect();
+        shockHp.disconnect();
+        clapBody.disconnect();
+        shockLp.disconnect();
+        shockDrive.disconnect();
+        shockGain.disconnect();
+        shockPan.disconnect();
+      },
+      tracker,
+    );
+    shockSrc.start(onset);
+
+    // 2. Broadband ripping crack & downward-sweeping shock clap tail (250 Hz - 6 kHz close)
+    if (distKm < 5.2 && variant !== 'c') {
       const src = ctx.createBufferSource();
-      src.buffer = isEven ? buffers.pinkA : buffers.white;
+      src.buffer = ci === 0 ? buffers.white : buffers.pinkA;
 
       const hp = ctx.createBiquadFilter();
       hp.type = 'highpass';
-      hp.frequency.value = 85;
+      hp.frequency.value = 140;
+      hp.Q.value = 0.707;
 
-      const bp = ctx.createBiquadFilter();
-      bp.type = 'bandpass';
-      const fcStart = Math.min(
-        isoCrackLp,
-        (variant === 'b' ? 920 : 540) * Math.pow(0.76, s) + intensity * 420,
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      const fcStart = Math.max(
+        260,
+        Math.min(6000, isoCrackLp * (variant === 'b' ? 1.05 : 0.85) * clap.freqMult),
       );
-      bp.frequency.setValueAtTime(fcStart, onset);
-      bp.frequency.exponentialRampToValueAtTime(Math.max(95, fcStart * 0.28), onset + 0.65);
-      bp.Q.value = 0.75;
+      const sweepDur = 0.48 + Math.random() * 0.26;
+      lp.frequency.setValueAtTime(fcStart, onset);
+      lp.frequency.exponentialRampToValueAtTime(Math.max(115, fcStart * 0.16), onset + sweepDur);
+      lp.Q.value = 0.72;
+
+      const midPeak = ctx.createBiquadFilter();
+      midPeak.type = 'peaking';
+      midPeak.frequency.value = (260 + Math.random() * 160) * clap.freqMult;
+      midPeak.Q.value = 0.9;
+      midPeak.gain.value = 3.5;
 
       const g = ctx.createGain();
       const clapPeak =
-        (variant === 'b' ? 0.44 : 0.26) *
-        Math.pow(0.74, s) *
-        (0.55 + intensity * 0.65) *
-        Math.max(0.25, 1.15 - distKm * 0.2);
-      const dur = 0.35 + Math.random() * 0.45;
+        (variant === 'b' ? 0.62 : 0.42) *
+        clap.scale *
+        (0.62 + intensity * 0.56) *
+        Math.max(0.28, 1.15 - distKm * 0.18);
+      const dur = 0.42 + Math.random() * 0.42;
+      const attack = distKm < 1.0 ? 0.003 : distKm < 2.2 ? 0.009 : 0.018;
       g.gain.setValueAtTime(0.0001, onset);
-      g.gain.linearRampToValueAtTime(clapPeak, onset + (distKm < 0.9 ? 0.006 : 0.024));
+      g.gain.linearRampToValueAtTime(clapPeak, onset + attack);
+      g.gain.exponentialRampToValueAtTime(
+        Math.max(0.0001, clapPeak * 0.42),
+        onset + attack + 0.095 + distKm * 0.018,
+      );
       g.gain.exponentialRampToValueAtTime(0.0001, onset + dur);
 
       const pan = ctx.createStereoPanner();
-      pan.pan.value = Math.max(-0.85, Math.min(0.85, basePan + (Math.random() - 0.5) * 0.16));
+      pan.pan.value = clapPan;
 
       src.connect(hp);
-      hp.connect(bp);
-      bp.connect(g);
+      hp.connect(lp);
+      lp.connect(midPeak);
+      midPeak.connect(g);
       g.connect(pan);
       pan.connect(destination);
       bindScheduledCleanup(
@@ -838,7 +944,8 @@ export function spawnThunderEvent(
         () => {
           src.disconnect();
           hp.disconnect();
-          bp.disconnect();
+          lp.disconnect();
+          midPeak.disconnect();
           g.disconnect();
           pan.disconnect();
         },
@@ -985,7 +1092,7 @@ export function spawnThunderEvent(
 
   const rumblerEnv = ctx.createGain();
   const rumblerPeak =
-    (variant === 'c' ? 0.48 : 0.42 + intensity * 0.36) * (0.9 + inversionFactor * 0.25);
+    (variant === 'c' ? 0.46 : 0.36 + intensity * 0.3) * (0.9 + inversionFactor * 0.25);
   const peakAt = start + 0.42 + distKm * 0.08;
   const midAt = Math.min(start + rumblerDur * 0.55, Math.max(peakAt + 0.8, start + 1.8));
   rumblerEnv.gain.setValueAtTime(0.0001, start);
@@ -1057,9 +1164,20 @@ export function spawnThunderEvent(
   deepLp.Q.value = 0.7;
 
   const deepEnv = ctx.createGain();
-  const deepAmp = variant === 'c' ? 0.54 : 0.5 + intensity * 0.45;
+  const deepAmp = variant === 'c' ? 0.54 : 0.48 + intensity * 0.42;
+  const deepAttack =
+    variant === 'c' ? 0.28 + distKm * 0.03 : distKm < 1.0 ? 0.022 : 0.055 + distKm * 0.012;
   deepEnv.gain.setValueAtTime(0.0001, start);
-  deepEnv.gain.linearRampToValueAtTime(deepAmp, start + 0.24 + distKm * 0.05);
+  if (variant === 'c') {
+    deepEnv.gain.linearRampToValueAtTime(deepAmp, start + deepAttack);
+  } else {
+    // Immediate sub-bass shock front synchronized with primary N-wave, settling into rolling sub tail
+    deepEnv.gain.linearRampToValueAtTime(deepAmp * 1.25, start + deepAttack);
+    deepEnv.gain.exponentialRampToValueAtTime(
+      Math.max(0.0001, deepAmp * 0.68),
+      start + deepAttack + 0.52,
+    );
+  }
   deepEnv.gain.exponentialRampToValueAtTime(0.0001, start + deepDur);
 
   deepSrc.connect(deepHp);

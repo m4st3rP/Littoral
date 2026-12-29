@@ -13,6 +13,7 @@ export interface AudioBufferBank {
   white: AudioBuffer;
   velvetFoam: AudioBuffer;
   sparseRain: AudioBuffer;
+  thunderShock: AudioBuffer;
   reverbImpulse: AudioBuffer;
   brassCurve: Float32Array<ArrayBuffer>;
   hornCurve: Float32Array<ArrayBuffer>;
@@ -245,6 +246,86 @@ function createCoastalReverbImpulse(ctx: AudioContext): AudioBuffer {
   return impulse;
 }
 
+/**
+ * Physical Wright-Medendorp / Few (1969) asymmetric N-wave lightning shockwave pulse:
+ * Combines a <1 ms compression shock front, linear drop into rarefaction (nominal 8.0 ms period
+ * at 200 m so playbackRate = 8.0 / tauMs implements Few's r^(1/4) weak-shock broadening),
+ * 102 Hz primary-clap low-end recoil, and subtle mesotortuous micro-shocklets (coherent IACC > 0.7).
+ */
+function createThunderShockBuffer(ctx: AudioContext, sampleRate: number): AudioBuffer {
+  const duration = 0.14;
+  const length = Math.floor(sampleRate * duration);
+  const buffer = ctx.createBuffer(2, length, sampleRate);
+  const inv2p31 = 1 / 2147483648;
+  const tau0 = 0.008; // 8.0 ms nominal 50 kJ/m N-wave period at 200 m (Few 1969)
+  const frontDur = 0.00045; // 0.45 ms compression shock rise
+  const shocklets = [
+    {t: 0.0002, amp: 0.42, decay: 0.0022},
+    {t: 0.0044, amp: 0.34, decay: 0.003},
+    {t: 0.0115, amp: 0.28, decay: 0.0045},
+    {t: 0.022, amp: 0.22, decay: 0.006},
+    {t: 0.036, amp: 0.16, decay: 0.008},
+    {t: 0.055, amp: 0.11, decay: 0.011},
+  ];
+
+  for (let ch = 0; ch < 2; ch++) {
+    const data = buffer.getChannelData(ch);
+    let seed = ch === 0 ? 0x51a7c3d1 : 0x89f3b217;
+    const chDelay = ch === 0 ? 0 : 0.00028; // ~0.28 ms micro-offset keeps crisp IACC > 0.7
+    let mean = 0;
+
+    for (let i = 0; i < length; i++) {
+      const t = i / sampleRate;
+      const tn = t - chDelay;
+
+      // 1. Asymmetric Wright-Medendorp / Few N-wave shock core
+      let nWave = 0;
+      if (tn >= 0) {
+        if (tn < frontDur) {
+          nWave = Math.sin((tn / frontDur) * Math.PI * 0.5);
+        } else if (tn < tau0) {
+          const u = (tn - frontDur) / (tau0 - frontDur);
+          nWave = 1.0 - 1.72 * u; // Compression (+1.0) -> asymmetric rarefaction (-0.72)
+        } else if (tn < tau0 + 0.0014) {
+          const u = (tn - tau0) / 0.0014;
+          nWave = -0.72 + 1.04 * u; // Trailing tail recompression shock -> +0.32
+        } else {
+          const td = tn - (tau0 + 0.0014);
+          // Damped ~102 Hz primary clap fundamental atmospheric recoil
+          nWave = 0.32 * Math.exp(-td / 0.024) * Math.cos(2 * Math.PI * 102 * td);
+        }
+      }
+
+      // 2. Mesotortuous micro-shock crack bursts riding on the main shockwave
+      seed ^= seed << 13;
+      seed ^= seed >>> 17;
+      seed ^= seed << 5;
+      const white = (seed | 0) * inv2p31;
+
+      let crack = 0;
+      for (let k = 0; k < shocklets.length; k++) {
+        const dt = t - (shocklets[k].t + (ch === 1 ? (k % 2 === 0 ? 0.00035 : -0.0002) : 0));
+        if (dt >= 0 && dt < shocklets[k].decay * 6) {
+          crack += shocklets[k].amp * Math.exp(-dt / shocklets[k].decay) * white;
+        }
+      }
+
+      // Smooth tail fade over last 14 ms
+      const tailFade = t > duration - 0.014 ? Math.max(0, (duration - t) / 0.014) : 1.0;
+      const sample = Math.tanh((nWave * 0.85 + crack * 0.72) * 1.15) * tailFade;
+      data[i] = sample;
+      mean += sample;
+    }
+
+    // Remove residual DC offset so sub-bass shock stays cleanly centered
+    mean /= length;
+    for (let i = 0; i < length; i++) {
+      data[i] -= mean;
+    }
+  }
+  return buffer;
+}
+
 export function buildAudioBuffers(ctx: AudioContext): AudioBufferBank {
   const sr = ctx.sampleRate;
   const {brassCurve, hornCurve} = createBrassCurves(1024);
@@ -272,6 +353,7 @@ export function buildAudioBuffers(ctx: AudioContext): AudioBufferBank {
       }
       return cachedSparseRain;
     },
+    thunderShock: createThunderShockBuffer(ctx, sr),
     reverbImpulse: createCoastalReverbImpulse(ctx),
     brassCurve,
     hornCurve,

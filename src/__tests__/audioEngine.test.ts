@@ -168,6 +168,7 @@ class MockAudioContext {
   public state: 'suspended' | 'running' | 'closed' = 'suspended';
   public destination = new MockAudioNode();
   public gains: MockGainNode[] = [];
+  public filters: MockBiquadFilterNode[] = [];
   public sources: MockBufferSourceNode[] = [];
   public oscillators: MockOscillatorNode[] = [];
   public waveShapers: MockWaveShaperNode[] = [];
@@ -205,7 +206,9 @@ class MockAudioContext {
     return g;
   }
   createBiquadFilter() {
-    return new MockBiquadFilterNode();
+    const f = new MockBiquadFilterNode();
+    this.filters.push(f);
+    return f;
   }
   createStereoPanner() {
     return new MockStereoPannerNode();
@@ -477,6 +480,90 @@ describe('CoastalAudioEngine lifecycle and DSP control invariants', () => {
     }
 
     expect(unknownWorkletParamLookups).toEqual([]);
+    engine.dispose();
+  });
+
+  it('band-splits Ocean Waves cleanly with static swell/crest HPFs and gates plunging crashes at 0% intensity', async () => {
+    const mix = cloneMix(BUILT_IN_PRESETS[0].layers);
+    mix.waves.enabled = true;
+    mix.waves.level = 70;
+    mix.waves.intensity = 0;
+    mix.waves.variant = 'a';
+    // Disable other layers so only waves spawn sources during ticks
+    for (const id of ['rain', 'puddles', 'wind', 'thunder', 'birds', 'gravel', 'foghorn', 'bells'] as const) {
+      mix[id].enabled = false;
+      mix[id].level = 0;
+    }
+
+    const engine = new CoastalAudioEngine(mix);
+    await engine.start();
+
+    const ctx = createdContexts[0];
+    // Static Layer 2 swell HPF (~75 Hz on Variant A) and Layer 4 crest HPF (~195 Hz on Variant A)
+    const swellHp = ctx.filters.find(
+      (f) => f.type === 'highpass' && f.frequency.value >= 70 && f.frequency.value <= 80,
+    );
+    const crestHp = ctx.filters.find(
+      (f) => f.type === 'highpass' && f.frequency.value >= 190 && f.frequency.value <= 200,
+    );
+    expect(swellHp).toBeDefined();
+    expect(crestHp).toBeDefined();
+
+    // Advance across multiple wave cycles: 0% intensity should never spawn plunging crash sources
+    const sourcesBefore = ctx.sources.length;
+    for (let i = 0; i < 40; i++) {
+      ctx.currentTime += 0.4;
+      schedulerCallback?.();
+    }
+    expect(ctx.sources.length).toBe(sourcesBefore);
+
+    // Raising intensity to 50% keeps static HPFs steady (no dynamic HPF sweep)
+    const midMix = cloneMix(mix);
+    midMix.waves.intensity = 50;
+    engine.setMix(midMix, 0.12);
+    expect(swellHp!.frequency.value).toBe(75);
+    expect(crestHp!.frequency.value).toBe(195);
+
+    // Switching to Harbor Lapping ('c') tightens swellHp to 95 Hz
+    const harborMix = cloneMix(midMix);
+    harborMix.waves.variant = 'c';
+    engine.setMix(harborMix, 0.12);
+    expect(swellHp!.frequency.value).toBe(95);
+
+    engine.dispose();
+  });
+
+  it('schedules Few weak-shock N-wave pulses and broadband claps when auditioning thunder', async () => {
+    const mix = cloneMix(BUILT_IN_PRESETS[0].layers);
+    mix.thunder.enabled = true;
+    mix.thunder.level = 70;
+    mix.thunder.intensity = 50;
+    mix.thunder.variant = 'b';
+
+    const engine = new CoastalAudioEngine(mix);
+    await engine.start();
+
+    const ctx = createdContexts[0];
+    const sourcesBefore = ctx.sources.length;
+    const shapersBefore = ctx.waveShapers.length;
+
+    engine.auditionLayer('thunder');
+
+    const newSources = ctx.sources.slice(sourcesBefore);
+    // At least one primary clap must schedule the ~0.14 s N-wave shock buffer with Few playbackRate
+    const shockSources = newSources.filter(
+      (s) =>
+        s.buffer !== null &&
+        Math.abs((s.buffer as MockAudioBuffer).duration - 0.14) < 0.01 &&
+        s.playbackRate.calls.some((c) => c.method === 'setValueAtTime'),
+    );
+    expect(shockSources.length).toBeGreaterThanOrEqual(1);
+    const rate = shockSources[0].playbackRate.calls[0].args[0];
+    expect(rate).toBeGreaterThan(0.25);
+    expect(rate).toBeLessThanOrEqual(1.25);
+    // Both shock saturation and Stage 3 half-wave rectifier should create WaveShaperNodes
+    expect(ctx.waveShapers.length - shapersBefore).toBeGreaterThanOrEqual(2);
+
     engine.dispose();
   });
 });

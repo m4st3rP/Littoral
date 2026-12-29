@@ -144,7 +144,7 @@ export class LittoralActorsProcessor extends AudioWorkletProcessor {
   private ouGust = 0;
   private ouMed = 0;
   private ouSquall = 0;
-  private readonly gustBuf = new Float32Array(256).fill(2.0);
+  private readonly gustBuf = new Float32Array(256).fill(0.5);
   private gustWr = 0;
   private wAmbHpL = this.makeSvf();
   private wAmbHpR = this.makeSvf();
@@ -401,18 +401,19 @@ export class LittoralActorsProcessor extends AudioWorkletProcessor {
 
   private updateWindControl(intensity: number, variant: number): void {
     const dt = this.ctrlDt;
-    const u0 = 1.0 + Math.pow(intensity, 1.25) * 19.5;
+    // Beaufort 0-1 calm light air (0.35 m/s) at 0% -> 9.1 m/s fresh breeze at 50% -> 20.5 m/s gale at 100%
+    const u0 = 0.35 + Math.pow(intensity, 1.2) * 20.15;
     const sqrtDt = Math.sqrt(dt);
 
     this.ouSynoptic +=
-      (-this.ouSynoptic / 28.0) * dt + (0.25 + intensity * 0.85) * sqrtDt * this.randn();
-    this.ouGust += (-this.ouGust / 5.8) * dt + (0.35 + intensity * 2.4) * sqrtDt * this.randn();
-    this.ouMed += (-this.ouMed / 1.35) * dt + (0.18 + intensity * 1.45) * sqrtDt * this.randn();
+      (-this.ouSynoptic / 28.0) * dt + (0.05 + intensity * 1.05) * sqrtDt * this.randn();
+    this.ouGust += (-this.ouGust / 5.8) * dt + (0.07 + intensity * 2.68) * sqrtDt * this.randn();
+    this.ouMed += (-this.ouMed / 1.35) * dt + (0.035 + intensity * 1.6) * sqrtDt * this.randn();
     this.ouSquall +=
-      (-this.ouSquall / 0.22) * dt + (0.08 + intensity * 1.3) * sqrtDt * this.randn();
+      (-this.ouSquall / 0.22) * dt + (0.015 + intensity * 1.365) * sqrtDt * this.randn();
 
     const uNow = Math.max(
-      0.4,
+      0.15,
       Math.min(
         28.0,
         u0 + this.ouSynoptic + this.ouGust + this.ouMed * 0.65 + this.ouSquall * 0.35,
@@ -429,12 +430,14 @@ export class LittoralActorsProcessor extends AudioWorkletProcessor {
     const rhoOverMu = 67679.56;
 
     const ambFc =
-      (variant === 2 ? 260 : 340) + Math.min(1, u0ms / 22.0) * (variant === 2 ? 320 : 660);
+      (variant === 2 ? 240 : 310) + Math.min(1, u0ms / 22.0) * (variant === 2 ? 340 : 690);
     this.tuneSvf(this.wAmbBpL, ambFc, variant === 2 ? 0.85 : 1.05);
     this.tuneSvf(this.wAmbBpR, ambFc * 1.03, variant === 2 ? 0.85 : 1.05);
-    const calmFloor = 0.185 + Math.pow(intensity, 1.15) * 0.165;
+    // Whisper-soft ambient floor at 0% (-22.7 dB vs 50%) while preserving exact 0.231 calibrated gain at 50%
+    const calmFloor = 0.036 + Math.pow(intensity, 0.68) * 0.425;
+    const speedMod = 0.46 + Math.min(1.0, u0ms / 16.0) * 0.54;
     const ambScale = variant === 1 ? 0.68 : variant === 2 ? 0.92 : 1.0;
-    this.wAmbGain = calmFloor * (0.68 + Math.min(1.0, u0ms / 24.0) * 0.56) * ambScale;
+    this.wAmbGain = calmFloor * speedMod * ambScale;
 
     const d1 = 0.006;
     const Re1 = rhoOverMu * d1 * u100;
@@ -475,15 +478,16 @@ export class LittoralActorsProcessor extends AudioWorkletProcessor {
     const qGrass = 2.8 + 4.5 * Math.exp(-ReG / 2800);
     this.tuneSvf(this.grassL, fGrass, qGrass);
     this.tuneSvf(this.grassR, fGrass * 1.05, qGrass);
-    const folGate = Math.max(0, (u400 - 0.9) / 17.5);
-    const folEnv = 0.18 + Math.pow(folGate, 1.05) * 0.82;
+    const folGate = Math.max(0, (u400 - 0.6) / 16.5);
+    const folIntensityScale = 0.05 + 0.95 * Math.min(1, intensity * 2.0);
+    const folEnv = folIntensityScale * (0.06 + Math.pow(folGate, 0.95) * 0.94);
     const grassMult = variant === 1 ? 0.28 : variant === 0 ? 0.065 : 0.025;
     const leafMult = variant === 1 ? 0.17 : variant === 0 ? 0.03 : 0.0;
     this.wGrassGain = folEnv * grassMult;
     this.wLeafGain = Math.pow(folEnv, 1.15) * leafMult;
 
-    const tblExcess = Math.max(0, (u0ms - (variant === 2 ? 5.5 : 9.8)) / 12.0);
-    const tblMult = variant === 2 ? 0.78 : variant === 0 ? 0.36 : 0.2;
+    const tblExcess = Math.max(0, (u0ms - (variant === 2 ? 7.2 : 9.8)) / 12.0);
+    const tblMult = variant === 2 ? 0.72 : variant === 0 ? 0.36 : 0.2;
     this.wTblGain = Math.min(0.85, tblExcess * tblExcess * tblMult);
   }
 
