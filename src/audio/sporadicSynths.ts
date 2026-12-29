@@ -1233,7 +1233,7 @@ export function spawnSandpiperPeeps(
     osc.frequency.exponentialRampToValueAtTime(base * 0.9, onset + 0.11);
 
     g.gain.setValueAtTime(0.0001, onset);
-    g.gain.linearRampToValueAtTime(0.072 * distAtten * (1 - i * 0.09), onset + 0.014);
+    g.gain.linearRampToValueAtTime(0.158 * distAtten * (1 - i * 0.09), onset + 0.014);
     g.gain.exponentialRampToValueAtTime(0.0001, onset + 0.12);
 
     osc.connect(lp);
@@ -1383,7 +1383,7 @@ export function spawnFoghornEvent(
   f3.Q.value = 4.8;
   f3.gain.value = isSteamChime ? 2.8 : 3.2;
 
-  const distKm = variant === 'c' ? (isSteamChime ? 2.4 : 4.8) : variant === 'b' ? 2.6 : 1.9;
+  const distKm = variant === 'c' ? (isSteamChime ? 2.4 : 4.3) : variant === 'b' ? 2.6 : 1.9;
   const isoCut = Math.max(
     240,
     Math.min(
@@ -1417,7 +1417,8 @@ export function spawnFoghornEvent(
   driftDepth.gain.linearRampToValueAtTime(0, time + dur + Math.min(0.06, releaseDur * 0.5));
 
   const envGain = ctx.createGain();
-  const peak = ((variant === 'c' ? 0.25 : 0.34) + intensity * 0.11) * fade;
+  const peak =
+    ((variant === 'c' ? (isSteamChime ? 0.32 : 0.45) : 0.34) + intensity * 0.11) * fade;
   envGain.gain.setValueAtTime(0.0001, time);
   envGain.gain.linearRampToValueAtTime(peak * 1.04, time + attackDur);
   envGain.gain.linearRampToValueAtTime(peak * 0.96, time + attackDur + 0.14);

@@ -1222,9 +1222,9 @@ export class CoastalAudioEngine {
       const ri = r.intensity / 100;
       const v = r.variant || 'a';
       const rVarIdx = v === 'b' ? 1 : v === 'c' ? 2 : 0;
-      const rainVarTrim = v === 'c' ? 1.62 : v === 'b' ? 1.06 : 1.0;
+      const rainVarTrim = v === 'c' ? 1.68 : v === 'b' ? 1.06 : 1.0;
       this.rainNodes.outGain.gain.setTargetAtTime(
-        toGain(r.enabled, r.level, 0.96 * rainVarTrim),
+        toGain(r.enabled, r.level, 1.9 * rainVarTrim),
         now,
         tau,
       );
@@ -1243,7 +1243,7 @@ export class CoastalAudioEngine {
         this.rainNodes.sheetIsoLp.frequency.setTargetAtTime(3600 - ri * 800, now, tau);
         this.rainNodes.boilingHp.frequency.setTargetAtTime(820, now, tau);
         this.rainNodes.boilingLp.frequency.setTargetAtTime(4800, now, tau);
-        this.rainNodes.woodOutGain.gain.setTargetAtTime(1.15 + ri * 0.35, now, tau);
+        this.rainNodes.woodOutGain.gain.setTargetAtTime(0.55 + Math.pow(ri, 0.8) * 1.35, now, tau);
       } else {
         this.rainNodes.sheetHp.frequency.setTargetAtTime(2500 - ri * 1650, now, tau);
         this.rainNodes.sheetIsoLp.frequency.setTargetAtTime(6400 - ri * 1500, now, tau);
@@ -1259,9 +1259,9 @@ export class CoastalAudioEngine {
       const pi = p.intensity / 100;
       const v = p.variant || 'a';
       const pVarIdx = v === 'b' ? 1 : v === 'c' ? 2 : 0;
-      const puddleVarTrim = v === 'a' ? 2.6 : v === 'c' ? 1.24 : 1.0;
+      const puddleVarTrim = v === 'a' ? 3.35 : v === 'c' ? 1.24 : 1.12;
       this.puddlesNodes.outGain.gain.setTargetAtTime(
-        toGain(p.enabled, p.level, 1.94 * puddleVarTrim),
+        toGain(p.enabled, p.level, 2.55 * puddleVarTrim),
         now,
         tau,
       );
@@ -1355,9 +1355,9 @@ export class CoastalAudioEngine {
     if (this.birdsOutGain) {
       const b = this.mix.birds;
       const bVar = b.variant || 'a';
-      const birdVarTrim = bVar === 'c' ? 1.54 : bVar === 'b' ? 1.18 : 1.0;
+      const birdVarTrim = bVar === 'c' ? 1.63 : bVar === 'b' ? 1.13 : 1.0;
       this.birdsOutGain.gain.setTargetAtTime(
-        toGain(b.enabled, b.level, 1.92 * birdVarTrim),
+        toGain(b.enabled, b.level, 1.26 * birdVarTrim),
         now,
         tau,
       );
@@ -1387,7 +1387,7 @@ export class CoastalAudioEngine {
       const bl = this.mix.bells;
       const bellVarTrim = bellVar === 'b' ? 0.93 : bellVar === 'c' ? 1.11 : 1.0;
       this.bellsOutGain.gain.setTargetAtTime(
-        toGain(bl.enabled, bl.level, 0.36 * bellVarTrim),
+        toGain(bl.enabled, bl.level, 0.225 * bellVarTrim),
         now,
         tau,
       );
@@ -1910,15 +1910,15 @@ export class CoastalAudioEngine {
 
       const sheetScale = rainVar === 'c' ? 0.7 : rainVar === 'b' ? 0.92 : 1.0;
       const sheetLevel =
-        (0.18 + Math.pow(rainI, 1.05) * 0.54) * squallMod * gustCoupling * sheetScale;
+        (0.07 + Math.pow(rainI, 0.85) * 0.67) * squallMod * gustCoupling * sheetScale;
       this.rainNodes.sheetGain.gain.setTargetAtTime(sheetLevel, now, 0.22);
 
       const boilScale = rainVar === 'b' ? 1.12 : rainVar === 'c' ? 0.65 : 1.0;
-      const boilLevel = (0.16 + Math.pow(rainI, 0.95) * 0.46) * squallMod * boilScale;
+      const boilLevel = (0.06 + Math.pow(rainI, 0.85) * 0.61) * squallMod * boilScale;
       this.rainNodes.boilingGain.gain.setTargetAtTime(boilLevel, now, 0.18);
 
       const targetRate =
-        rainVar === 'b' ? 7 + rainI * 18 : rainVar === 'c' ? 9 + rainI * 24 : 6 + rainI * 16;
+        rainVar === 'b' ? 3 + rainI * 22 : rainVar === 'c' ? 4 + rainI * 29 : 2.5 + rainI * 20;
 
       this.setLiquidParamStepped('rainEnabled', 1, now);
       this.setLiquidParamStepped('rainVariant', rainVarIdx, now);
@@ -1959,28 +1959,28 @@ export class CoastalAudioEngine {
     if (this.puddlesNodes && puddlesCfg.enabled && puddlesCfg.level > 0) {
       const bubRate =
         puddlesVar === 'b'
-          ? 12 + Math.pow(puddlesI, 1.05) * 58
+          ? 3.5 + Math.pow(puddlesI, 1.15) * 62
           : puddlesVar === 'c'
-            ? 7 + Math.pow(puddlesI, 1.05) * 34
-            : 16 + Math.pow(puddlesI, 1.1) * 76;
+            ? 2.2 + Math.pow(puddlesI, 1.15) * 38
+            : 4.0 + Math.pow(puddlesI, 1.0) * 56;
       const bubGain =
         puddlesVar === 'b'
-          ? 0.62 + puddlesI * 0.48
+          ? 0.42 + puddlesI * 0.62
           : puddlesVar === 'c'
-            ? 0.34 + puddlesI * 0.34
-            : 0.56 + puddlesI * 0.52;
+            ? 0.24 + puddlesI * 0.44
+            : 0.48 + puddlesI * 0.32;
       const sizeProfile =
         puddlesVar === 'b'
           ? Math.min(1, 0.42 + puddlesI * 0.58)
           : puddlesVar === 'c'
             ? Math.min(1, 0.28 + puddlesI * 0.56)
-            : puddlesI;
+            : Math.min(0.54, 0.18 + puddlesI * 0.36);
       const dropRate =
         puddlesVar === 'b'
-          ? 5 + puddlesI * 13
+          ? 1.8 + puddlesI * 14
           : puddlesVar === 'c'
-            ? 3.5 + puddlesI * 11
-            : 7 + puddlesI * 18;
+            ? 1.2 + puddlesI * 12
+            : 2.4 + puddlesI * 18;
 
       this.setLiquidParamStepped('puddleVariant', puddlesVarIdx, now);
       this.setWorkletParam('rainBubbleRate', bubRate, now, 0.16);
